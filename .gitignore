@@ -77,6 +77,9 @@ build/
 # Temporary environments
 venv_audit/
 
+# Temporary evaluation backups
+evaluation/*backup*.json
+
 # Keep private experiment inputs and outputs local. Publish reviewed aggregates only.
 /evaluation/**/*.json
 !/evaluation/baseline.json
