@@ -1,5 +1,6 @@
 import type {
   DocumentsResponse,
+  DocumentRecord,
   HealthResponse,
   QueryResponse,
   SourceReference,
@@ -69,16 +70,24 @@ export async function getDocuments(): Promise<DocumentsResponse> {
   }
 }
 
+export function getVersions(id: number) {
+  return request<DocumentRecord[]>(`/documents/${id}/versions`)
+}
+
 export function uploadDocument(
   file: File,
   onProgress?: (progress: UploadProgress) => void,
+  target?: DocumentRecord,
 ): Promise<UploadResponse> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     const formData = new FormData()
     formData.append('file', file)
 
-    xhr.open('POST', `${API_BASE_URL}/documents/upload`)
+    const path = target
+      ? `/documents/${target.document_id}/versions?expected_version=${target.version}`
+      : '/documents/upload'
+    xhr.open('POST', `${API_BASE_URL}${path}`)
     xhr.responseType = 'json'
     xhr.upload.addEventListener('progress', (event) => {
       if (!event.lengthComputable) return

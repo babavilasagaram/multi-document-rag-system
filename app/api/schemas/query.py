@@ -6,6 +6,8 @@ class QueryRequest(BaseModel):
 
 
 class SourceReference(BaseModel):
+    document_id: int
+    version: int
     filename: str
     page: int
 

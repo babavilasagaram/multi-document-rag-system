@@ -16,7 +16,7 @@ def ranking(conn, vector):
     literal = "[" + ",".join(map(str, vector)) + "]"
     return conn.execute(
         """SELECT id, 1 - (embedding <=> %s::vector) AS similarity
-           FROM document_chunks ORDER BY embedding <=> %s::vector, id LIMIT 10""",
+           FROM active_document_chunks ORDER BY embedding <=> %s::vector, id LIMIT 10""",
         (literal, literal),
     ).fetchall()
 
@@ -54,7 +54,7 @@ def main():
         if conn.execute("SHOW transaction_read_only").fetchone()[0] != "on":
             raise RuntimeError("Expected read-only connection")
         count, documents = conn.execute(
-            "SELECT count(*), count(DISTINCT document_id) FROM document_chunks"
+            "SELECT count(*), count(DISTINCT document_id) FROM active_document_chunks"
         ).fetchone()
         print(f"{target}: {count} chunks across {documents} indexed documents")
         if count < 10 or not pairs:

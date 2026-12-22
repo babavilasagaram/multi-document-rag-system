@@ -6,6 +6,8 @@ export interface HealthResponse {
 }
 
 export interface DocumentRecord {
+  document_id: number
+  version: number
   filename: string
   chunks: number
 }
@@ -16,6 +18,8 @@ export interface DocumentsResponse {
 }
 
 export interface SourceReference {
+  document_id: number
+  version: number
   filename: string
   page?: number | null
 }
@@ -27,6 +31,8 @@ export interface QueryResponse {
 }
 
 export interface UploadResponse {
+  document_id: number
+  version: number
   status?: string
   filename?: string
   chunks?: number

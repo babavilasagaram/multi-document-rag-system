@@ -1,17 +1,17 @@
 
-import hashlib
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
 from app.database.connection import get_connection
+from app.database.vector_store import DocumentConflict, DocumentNotFound, find_duplicate
 from app.ingestion.pipeline import (
     ingest_pdf,
     calculate_file_hash,
-    EXTRACTION_VERSION,
+    version_hash,
 )
 from app.api.schemas.documents import (
     DocumentUploadResponse,
@@ -45,8 +45,19 @@ UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
     response_model=DocumentUploadResponse,
 )
 def upload_document(file: UploadFile = File(...)):
+    return process_upload(file)
 
-    if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
+
+@router.post("/{document_id}/versions", response_model=DocumentUploadResponse)
+def upload_version(document_id: int, file: UploadFile = File(...),
+                   expected_version: int = Query(..., ge=1)):
+    return process_upload(file, document_id, expected_version)
+
+
+def process_upload(file, document_id=None, expected_version=None):
+    filename = PureWindowsPath(file.filename or "").name.strip()
+
+    if Path(filename).suffix.lower() != ".pdf" or any(ord(ch) < 32 for ch in filename):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are allowed.",
@@ -90,50 +101,34 @@ def upload_document(file: UploadFile = File(...)):
                 destination.write(chunk)
 
         # Calculate the same versioned hash used by ingestion.
-        pdf_hash = calculate_file_hash(file_path)
+        content_hash = version_hash(calculate_file_hash(file_path))
 
-        content_hash = hashlib.sha256(
-            f"{pdf_hash}:{EXTRACTION_VERSION}".encode()
-        ).hexdigest()
+        with get_connection() as conn, conn.cursor() as cursor:
+            if document_id is None:
+                duplicate = find_duplicate(cursor, content_hash)
+                if duplicate:
+                    return DocumentUploadResponse(**duplicate, message="This document is already indexed.")
+            else:
+                cursor.execute("SELECT current_version FROM documents WHERE document_id = %s",
+                               (document_id,))
+                row = cursor.fetchone()
+                if not row:
+                    raise DocumentNotFound()
+                if row[0] != expected_version:
+                    raise DocumentConflict("This document changed. Refresh before uploading again.")
 
-        # Check whether this document is already indexed.
-        with get_connection() as conn:
-            with conn.cursor() as cursor:
+        result = ingest_pdf(file_path, filename=filename, document_id=document_id,
+                            expected_version=expected_version)
+        message = ("This document is already indexed." if result["status"] == "SKIPPED"
+                   else f"{filename} indexed as version {result['version']}.")
+        if result.get("restored_name"):
+            message = f"Filename restored to {filename}. Existing chunks were kept."
+        return DocumentUploadResponse(**result, message=message)
 
-                cursor.execute(
-                    """
-                    SELECT
-                        d.source,
-                        COUNT(c.id) AS chunks
-                    FROM documents d
-                    LEFT JOIN document_chunks c
-                        ON d.document_id = c.document_id
-                    WHERE d.content_hash = %s
-                    GROUP BY d.document_id, d.source;
-                    """,
-                    (content_hash,),
-                )
-
-                duplicate = cursor.fetchone()
-
-        if duplicate:
-            return DocumentUploadResponse(
-                filename=Path(file.filename).name,
-                status="SKIPPED",
-                chunks=duplicate[1],
-                message="This document is already indexed.",
-            )
-
-        # Ingest new documents.
-        result = ingest_pdf(file_path)
-
-        return DocumentUploadResponse(
-            filename=Path(file.filename).name,
-            status=result["status"],
-            chunks=result["chunks"],
-            message="Document processed successfully.",
-        )
-
+    except DocumentNotFound:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    except DocumentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except HTTPException:
         raise
 
@@ -169,14 +164,16 @@ def list_documents():
                 cursor.execute(
                     """
                     SELECT
-                        d.source,
+                        d.document_id, d.current_version, v.original_filename,
                         COUNT(c.id) AS chunks
                     FROM documents d
+                    JOIN document_versions v
+                        ON (v.document_id, v.version) = (d.document_id, d.current_version)
                     LEFT JOIN document_chunks c
-                        ON d.document_id = c.document_id
+                        ON (c.document_id, c.version) = (d.document_id, d.current_version)
                     GROUP BY
                         d.document_id,
-                        d.source,
+                        d.current_version, v.original_filename,
                         d.updated_at
                     ORDER BY d.updated_at DESC;
                     """
@@ -186,10 +183,10 @@ def list_documents():
 
         documents = [
             DocumentItem(
-                filename=Path(source).name,
+                document_id=doc_id, version=version, filename=filename,
                 chunks=chunks,
             )
-            for source, chunks in rows
+            for doc_id, version, filename, chunks in rows
         ]
 
         return DocumentListResponse(
@@ -204,3 +201,19 @@ def list_documents():
             status_code=500,
             detail="Could not retrieve documents.",
         )
+
+
+@router.get("/{document_id}/versions", response_model=list[DocumentItem])
+def list_versions(document_id: int):
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT v.version, v.original_filename, count(c.id)
+               FROM document_versions v LEFT JOIN document_chunks c USING (document_id, version)
+               WHERE v.document_id = %s
+               GROUP BY v.version, v.original_filename ORDER BY v.version DESC""",
+            (document_id,),
+        ).fetchall()
+    if not rows:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return [DocumentItem(document_id=document_id, version=v, filename=name, chunks=count)
+            for v, name, count in rows]

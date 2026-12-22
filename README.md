@@ -105,6 +105,8 @@ The frontend supports the following operations:
 | Backend health check         | `/health`           | GET    |
 | Retrieve available documents | `/documents`        | GET    |
 | Upload a PDF document        | `/documents/upload` | POST   |
+| List version history         | `/documents/{id}/versions` | GET |
+| Add a revision               | `/documents/{id}/versions?expected_version=1` | POST |
 | Ask a question               | `/query`            | POST   |
 
 The frontend API client uses `VITE_API_BASE_URL` to configure the backend address.
@@ -113,16 +115,28 @@ The frontend API client uses `VITE_API_BASE_URL` to configure the backend addres
 
 ## 3. Document Ingestion and Versioning
 
-The ingestion pipeline uses SHA-256 hashing to identify document versions.
+Each library entry has a permanent `document_id`. Each revision has its own
+filename, version number, content hash, indexing timestamp and chunks.
+The hash combines the PDF's SHA-256 with the extraction version.
 
-It combines the original PDF hash with an extraction version identifier.
+- A normal upload of an already indexed PDF returns the active match. Different
+  content with the same filename creates a separate document.
+- Select **New version** on the intended document to replace its searchable
+  contents. The API expects the current version and a multipart `file`.
+  A stale revision or content already active on another document returns 409.
+- A replacement commits the new chunks and active version together. Search and
+  citations use only current revisions. The history button lists prior versions.
+  Indexed text, metadata and vectors are retained. Temporary uploaded PDFs
+  are removed after processing, so this is not an archive of the original files.
+- For an older UUID-only upload, use **New version** with the identical PDF
+  and correct filename. A matching version hash lets the app repair the
+  display name without replacing chunks. Filenames absent from legacy records
+  cannot be inferred reliably. The migration never merges documents.
+- Direct directory ingestion still identifies files by normalized source path.
+  Changes to that path's contents create a new revision.
 
-- If the PDF and extraction version are unchanged, ingestion skips the document.
-- If the PDF changes, the document is reprocessed.
-- If the extraction logic version changes, the document is also reprocessed.
-- Existing chunks are replaced when a new version is ingested.
-
-This helps prevent unnecessary embedding generation and keeps stored chunks consistent with the extraction logic.
+The API currently assumes a trusted shared workspace. Restrict access before
+enabling document replacement for untrusted users.
 
 **Current extraction version:** `v2`
 
@@ -361,18 +375,28 @@ The project requires PostgreSQL with the pgvector extension.
 
 1. Create a PostgreSQL database.
 2. Ensure pgvector is installed.
-3. Execute the database schema:
+3. For an existing database, take a verified backup and stop old API and
+   ingestion processes. Old writers can delete historical chunks and old
+   readers will search all versions. Run the upgrade before starting this
+   branch. Use a maintenance window for the index and foreign-key changes.
+4. Run the same transactional schema for a fresh database or an upgrade.
 
 ```bash
-psql -U postgres -d rag_db -f database/schema.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d rag_db -f database/schema.sql
 ```
 
 The schema defines:
 
 - `documents`: document source information and content hashes.
-- `document_chunks`: extracted text, metadata and 384-dimensional embeddings.
+- `document_versions`: original filenames and hashes for each revision.
+- `document_chunks`: text, metadata and 384-dimensional embeddings for all revisions.
+- `active_document_chunks`: current revisions for search and retrieval benchmarks.
 
-Document chunks are linked to their parent documents using a foreign key.
+Existing documents and chunks become version 1 with unchanged IDs. Compare
+document and chunk counts before and after the first upgrade and verify that
+the active view contains all initial chunks. The script can be rerun.
+If reverting after new revisions were added, keep the upgraded database
+intact and restore the backup separately before switching application versions.
 
 ### C. Frontend Setup
 
@@ -641,6 +665,12 @@ Other scripts under `tests/` are used for manual checks, integration workflows, 
 
 Some other test modules run ingestion or external requests on import.
 Use the explicit list above to avoid collecting those scripts.
+
+For database integration tests, provision a disposable local pgvector database
+named `rag_versions_test`, apply `database/schema.sql`, and set
+`VERSION_TEST_DSN` to its connection string with host `127.0.0.1`.
+Run `python -m pytest -q tests/test_versions.py`. These tests write revisions
+and leave their records in the disposable database.
 
 ### Backend benchmarks
 
