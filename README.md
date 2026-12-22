@@ -273,7 +273,9 @@ multi-document-rag-system/
 │
 ├── .env.example               # Environment variable template
 ├── .gitignore
-├── requirements.txt           # Backend dependencies
+├── requirements.txt           # Default backend with PyTorch fallback
+├── requirements-onnx.txt      # ONNX-only runtime
+├── requirements-test.txt      # Test and benchmark tools
 └── README.md
 ```
 
@@ -283,7 +285,7 @@ multi-document-rag-system/
 
 ### Prerequisites
 
-- Python 3.11 or compatible version.
+- CPython 3.11 (tested on 3.11.9).
 - Node.js compatible with the installed Vite version.
 - pnpm.
 - PostgreSQL.
@@ -314,9 +316,20 @@ Activate it on Windows PowerShell:
 
 **Install backend dependencies**
 
+Use the default profile to keep automatic PyTorch fallback. On Linux
+x86-64 with CPython 3.11 this selects a hash-pinned CPU wheel from
+PyTorch for glibc 2.28 or newer, avoiding the CUDA dependencies.
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python -m pip check
 ```
+
+For a smaller deployment without PyTorch, use a separate fresh environment,
+install only `requirements-onnx.txt` and set `EMBEDDING_BACKEND=onnx`.
+Installing this file over an existing environment leaves PyTorch installed.
+To restore fallback support, install `requirements.txt` and set the mode to
+`auto`. Keep test tools out of the production install.
 
 **Configure environment variables**
 
@@ -338,7 +351,9 @@ on memory-limited hosts, or `torch` to force the fallback. Both paths
 use the same MiniLM revision and `EMBEDDING_BATCH_SIZE=4` by default.
 Restart the backend after changing settings. The first run requires
 Hugging Face access unless the pinned model files are already cached.
-Both runtimes remain installed. Inference errors after startup propagate.
+The default install loads PyTorch only when selected or needed at startup.
+Inference errors after startup propagate. For offline use, cache the model
+files for each enabled runtime before setting `HF_HUB_OFFLINE=1`.
 
 ### B. Database Setup
 
@@ -600,17 +615,21 @@ No experimental prompt modification was adopted into the production generator so
 
 ## 13. Testing
 
-Run the automated test suite:
+After installing either backend profile, add the test dependencies and run
+the targeted suite in the same environment.
 
 ```bash
+python -m pip install -r requirements-test.txt
+python -m pip check
 python -m pytest -v tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py
 ```
 
-This targeted suite contains 19 tests covering:
+The suite runs 21 tests. The ONNX-only profile skips the real PyTorch
+fallback check. Coverage includes the following.
 
 - API responses, upload checks and query handling.
-- Embedding backend selection, initialization fallback and batch boundaries.
-
+- Backend selection, real fallback inference and batch boundaries.
+- PDF extraction through embedding using a temporary generated document.
 - Chunk generation.
 - Metadata preservation.
 - Chunk-size constraints.
@@ -625,8 +644,8 @@ Use the explicit list above to avoid collecting those scripts.
 
 ### Backend benchmarks
 
-Install `psutil` and `httpx` in the backend environment for these Windows
-memory tests. Run each command from the repository root in a fresh process.
+Use the default profile with the test dependencies for these Windows
+benchmarks. Run each command from the repository root in a fresh process.
 
 ```powershell
 python -m experiments.backend_memory auto
@@ -658,7 +677,8 @@ equivalence, not answer quality.
 - Citation validation does not establish semantic entailment between claims and cited passages.
 - The retrieval evaluation dataset is small and focused on one research paper.
 - Automated test coverage is limited.
-- Full clean-environment installation has not yet been verified.
+- Clean backend installs were verified on Windows x86-64 with cached model weights.
+  Linux deployment and first-time model downloads still need validation.
 - Production-scale performance, concurrency and reliability have not been established.
 - The application has not yet been validated under production deployment conditions.
 

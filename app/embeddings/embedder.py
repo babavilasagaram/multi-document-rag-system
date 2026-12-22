@@ -1,5 +1,6 @@
 import logging
 import os
+from importlib.util import find_spec
 
 from dotenv import load_dotenv
 
@@ -27,10 +28,12 @@ def load_backend(backend, batch_size):
         try:
             return OnnxEmbeddings(batch_size)
         except Exception as exc:
-            if backend == "onnx":
+            if backend == "onnx" or find_spec("langchain_huggingface") is None:
                 raise
             logger.warning("ONNX initialization failed (%s), using PyTorch", type(exc).__name__)
 
+    if find_spec("langchain_huggingface") is None:
+        raise RuntimeError("PyTorch fallback requires pip install -r requirements.txt")
     from langchain_huggingface import HuggingFaceEmbeddings
 
     return HuggingFaceEmbeddings(
