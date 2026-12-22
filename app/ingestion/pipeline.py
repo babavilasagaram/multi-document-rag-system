@@ -23,7 +23,11 @@ def calculate_file_hash(file_path):
     return sha256.hexdigest()
 
 
-def ingest_pdf(file_path):
+def version_hash(pdf_hash):
+    return hashlib.sha256(f"{pdf_hash}:{EXTRACTION_VERSION}".encode()).hexdigest()
+
+
+def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=None):
     """Load, chunk, embed and store a PDF idempotently."""
 
     pdf_path = Path(file_path).resolve()
@@ -38,11 +42,7 @@ def ingest_pdf(file_path):
         source = pdf_path.as_posix()
 
     # Identify the exact PDF version.
-    pdf_hash = calculate_file_hash(pdf_path)
-
-    content_hash = hashlib.sha256(
-        f"{pdf_hash}:{EXTRACTION_VERSION}".encode()
-    ).hexdigest()
+    content_hash = version_hash(calculate_file_hash(pdf_path))
 
     # Load PDF.
     documents = load_pdf(str(pdf_path))
@@ -58,10 +58,14 @@ def ingest_pdf(file_path):
     embedded_chunks = embed_documents(chunks)
 
     # Store or replace document.
+    options = {}
+    if filename is not None:
+        options = dict(filename=filename, document_id=document_id, expected_version=expected_version)
     result = store_embeddings(
         embedded_chunks=embedded_chunks,
         source=source,
-        content_hash=content_hash
+        content_hash=content_hash,
+        **options,
     )
 
     return result

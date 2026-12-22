@@ -59,7 +59,7 @@ ANSWER:
 # 3. Citation Validation and Formatting
 # --------------------------------------------------
 
-def validate_and_format_citations(response, sources):
+def validate_and_format_citations(response, sources, cited_sources=None):
     """
     Validate citation IDs and replace them with source details.
 
@@ -110,6 +110,8 @@ def validate_and_format_citations(response, sources):
         citation_id = match.group(1) or match.group(2)
 
         source = sources[citation_id]
+        if cited_sources is not None:
+            cited_sources.append(source)
 
         return (
             f" [Source: {source['source']}, "
@@ -130,7 +132,9 @@ def validate_and_format_citations(response, sources):
 def generate_answer(
     question,
     retrieved_chunks,
-    prompt_template=None
+    prompt_template=None,
+    *,
+    cited_sources=None,
 ):
     """
     Generate an answer using retrieved document chunks.
@@ -171,10 +175,7 @@ def generate_answer(
         source_id = str(i)
         metadata = chunk["metadata"]
 
-        sources[source_id] = {
-            "source": metadata["source"],
-            "page": metadata["page"]
-        }
+        sources[source_id] = metadata
 
         context_parts.append(
             f"""
@@ -216,5 +217,6 @@ Content:
 
     return validate_and_format_citations(
         response,
-        sources
+        sources,
+        cited_sources,
     )

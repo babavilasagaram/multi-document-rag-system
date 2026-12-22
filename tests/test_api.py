@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.runnables import RunnableLambda
 
 from app.api.main import app
 from app.api.routes import documents as documents_route
@@ -48,8 +49,8 @@ def test_health_check():
 def test_list_documents():
 
     rows = [
-        ("data/example.pdf", 10),
-        ("data/another.pdf", 20)
+        (1, 2, "example.pdf", 10),
+        (2, 1, "another.pdf", 20)
     ]
 
     connection = mock_connection(fetchall=rows)
@@ -116,7 +117,7 @@ def test_duplicate_upload_is_skipped(tmp_path):
     monkeypatch_upload_dir = tmp_path
 
     connection = mock_connection(
-        fetchone=("data/existing.pdf", 83)
+        fetchone=(3, 2, "existing.pdf", 83)
     )
 
     with (
@@ -158,6 +159,7 @@ def test_duplicate_upload_is_skipped(tmp_path):
 
     assert data["status"] == "SKIPPED"
     assert data["chunks"] == 83
+    assert (data["document_id"], data["version"], data["filename"]) == (3, 2, "existing.pdf")
 
     # Duplicate must not be ingested again.
     mock_ingest.assert_not_called()
@@ -195,6 +197,7 @@ def test_new_upload_is_ingested(tmp_path):
             "ingest_pdf",
             return_value={
                 "status": "STORED",
+                "document_id": 4, "version": 1, "filename": "new_document.pdf",
                 "chunks": 25
             }
         ) as mock_ingest
@@ -220,7 +223,7 @@ def test_new_upload_is_ingested(tmp_path):
 
     mock_ingest.assert_called_once()
 
-    # Successfully uploaded file remains stored.
+    assert mock_ingest.call_args.kwargs["filename"] == "new_document.pdf"
     assert len(list(tmp_path.iterdir())) == 0
 
 
@@ -235,7 +238,8 @@ def test_query_answerable_question():
             "id": 1,
             "text": "The Transformer uses eight attention heads.",
             "metadata": {
-                "source": "data/transformer.pdf",
+                "source": "transformer.pdf",
+                "document_id": 42, "version": 2,
                 "page": 5
             },
             "similarity": 0.75
@@ -244,7 +248,7 @@ def test_query_answerable_question():
 
     generated_answer = (
         "The Transformer uses eight attention heads. "
-        "[Source: data/transformer.pdf, Page: 5]"
+        "[Source: transformer.pdf, Page: 5]"
     )
 
     with (
@@ -253,11 +257,9 @@ def test_query_answerable_question():
             "retrieve_documents",
             return_value=retrieved_chunks
         ),
-        patch.object(
-            query_route,
-            "generate_answer",
-            return_value=generated_answer
-        )
+        patch("app.generation.generator.llm", RunnableLambda(
+            lambda _: "The Transformer uses eight attention heads.[1]"
+        ))
     ):
 
         response = client.post(
@@ -276,6 +278,7 @@ def test_query_answerable_question():
     assert data["sources"] == [
         {
             "filename": "transformer.pdf",
+            "document_id": 42, "version": 2,
             "page": 5
         }
     ]

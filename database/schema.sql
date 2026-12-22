@@ -1,6 +1,8 @@
 
 -- PostgreSQL schema for the Multi-Document RAG project
 -- Requires the pgvector extension.
+-- Also upgrades an existing installation. Stop old writers before running.
+BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -46,5 +48,45 @@ CREATE TABLE IF NOT EXISTS document_chunks (
 ALTER SEQUENCE document_chunks_id_seq
     OWNED BY document_chunks.id;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_document_chunk_index
-    ON document_chunks (document_id, chunk_index);
+-- Preserve every existing row and ID as version 1. Never infer a merge
+-- from matching basenames or hashes in legacy data.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS current_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS document_versions (
+    document_id BIGINT NOT NULL REFERENCES documents(document_id),
+    version INTEGER NOT NULL CHECK (version > 0),
+    original_filename TEXT NOT NULL,
+    content_hash CHAR(64) NOT NULL,
+    indexed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (document_id, version)
+);
+
+INSERT INTO document_versions (document_id, version, original_filename, content_hash, indexed_at)
+SELECT document_id, current_version, regexp_replace(replace(source, chr(92), '/'), '^.*/', ''),
+       content_hash, updated_at
+FROM documents
+ON CONFLICT (document_id, version) DO NOTHING;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_document_version_chunk_index
+    ON document_chunks (document_id, version, chunk_index);
+DROP INDEX IF EXISTS uq_document_chunk_index;
+CREATE INDEX IF NOT EXISTS documents_hash_idx ON documents (content_hash);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'document_chunks'::regclass
+                   AND conname = 'chunk_version_fk') THEN
+        ALTER TABLE document_chunks ADD CONSTRAINT chunk_version_fk
+            FOREIGN KEY (document_id, version) REFERENCES document_versions(document_id, version);
+    END IF;
+END $$;
+
+CREATE OR REPLACE VIEW active_document_chunks AS
+SELECT c.id, c.content, c.metadata, c.embedding, c.document_id, c.chunk_index,
+       c.version, v.original_filename
+FROM document_chunks c
+JOIN documents d ON d.document_id = c.document_id AND d.current_version = c.version
+JOIN document_versions v ON v.document_id = c.document_id AND v.version = c.version;
+
+COMMIT;

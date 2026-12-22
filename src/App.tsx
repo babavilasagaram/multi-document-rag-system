@@ -34,7 +34,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { API_BASE_URL, askQuestion, getDocuments, getErrorMessage, getHealth, uploadDocument } from './api/client'
+import { API_BASE_URL, askQuestion, getDocuments, getErrorMessage, getHealth, getVersions, uploadDocument } from './api/client'
 import type {
   ConnectionState,
   DocumentRecord,
@@ -295,8 +295,8 @@ function OverviewPage({
             <DocumentSkeleton rows={3} />
           ) : documents.length ? (
             <div className="document-bars">
-              {documents.slice(0, 5).map((document, index) => (
-                <div className="document-bar-row" key={`${document.filename}-${index}`}>
+              {documents.slice(0, 5).map((document) => (
+                <div className="document-bar-row" key={document.document_id}>
                   <div className="document-title">
                     <span className="file-icon"><FileText size={17} /></span>
                     <span title={document.filename}>{document.filename}</span>
@@ -456,12 +456,12 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
         {activeSources.length ? (
           <div className="source-list">
             {activeSources.map((source, index) => (
-              <div className="source-card" key={`${source.filename}-${source.page}-${index}`}>
+              <div className="source-card" key={`${source.document_id}-${source.version}-${source.page}`}>
                 <div className="source-index">{String(index + 1).padStart(2, '0')}</div>
                 <FileText size={19} />
                 <div>
                   <strong title={source.filename}>{source.filename}</strong>
-                  <span>{source.page != null ? `Page ${source.page}` : 'Page not provided'}</span>
+                  <span>#{source.document_id} · v{source.version} · Page {source.page}</span>
                 </div>
               </div>
             ))}
@@ -547,17 +547,18 @@ function DocumentsPage({
     [documents, search],
   )
 
-  async function handleFile(file?: File) {
+  async function handleFile(file?: File, target?: DocumentRecord) {
     if (!file || uploading) return
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setUploadResult({ type: 'error', message: 'Choose a PDF file to add to your knowledge base.' })
       return
     }
+    if (target && !window.confirm(`Use “${file.name}” as version ${target.version + 1} of “${target.filename}” (#${target.document_id})? Previous versions will be kept, but only the new version will be searchable.`)) return
     setUploading(true)
     setProgress({ loaded: 0, total: file.size, percent: 0 })
     setUploadResult(null)
     try {
-      const result: UploadResponse = await uploadDocument(file, setProgress)
+      const result: UploadResponse = await uploadDocument(file, setProgress, target)
       const status = String(result.status || '').toLowerCase()
       const skipped = status === 'skipped' || /already|duplicate|exist/i.test(result.message || '')
       setUploadResult({
@@ -648,19 +649,20 @@ function DocumentsPage({
 
         {loading ? <DocumentSkeleton rows={4} /> : filtered.length ? (
           <div className={`document-library ${view}`}>
-            {filtered.map((document, index) => (
-              <article className="document-card" key={`${document.filename}-${index}`}>
+            {filtered.map((document) => (
+              <article className="document-card" key={document.document_id}>
                 <div className="document-card-top">
                   <div className="pdf-icon"><FileText size={22} /></div>
                   <span className="indexed-label"><Check size={12} /> Indexed</span>
                 </div>
                 <div className="document-card-body">
                   <h3 title={document.filename}>{document.filename}</h3>
-                  <p>PDF document</p>
+                  <p>Document #{document.document_id} · Version {document.version}</p>
                 </div>
                 <div className="document-card-meta">
                   <span><Database size={14} /> {document.chunks.toLocaleString()} chunks</span>
-                  <span>Ready for research</span>
+                  <VersionActions key={document.version} record={document} disabled={uploading}
+                    onSelect={(file) => void handleFile(file, document)} />
                 </div>
               </article>
             ))}
@@ -671,6 +673,54 @@ function DocumentsPage({
           <EmptyDocuments onUpload={() => inputRef.current?.click()} />
         )}
       </section>
+    </div>
+  )
+}
+
+function VersionActions({ record, disabled, onSelect }: {
+  record: DocumentRecord
+  disabled: boolean
+  onSelect: (file: File) => void
+}) {
+  const picker = useRef<HTMLInputElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [versions, setVersions] = useState<DocumentRecord[]>([])
+  const [error, setError] = useState('')
+  async function showHistory() {
+    dialog.current?.showModal()
+    setError('')
+    try {
+      setVersions(await getVersions(record.document_id))
+    } catch (e) {
+      setError(getErrorMessage(e))
+    }
+  }
+  return (
+    <div className="flex items-center gap-3">
+      {record.version > 1 && <button className="text-button" onClick={showHistory}
+        aria-label={`Version history for ${record.filename}`} title="Version history"><Clock3 size={16} /></button>}
+      <button className="text-button disabled:opacity-50" disabled={disabled}
+        aria-label={`Upload new version of ${record.filename}`}
+        onClick={() => picker.current?.click()}>New version</button>
+      <input type="file" accept=".pdf,application/pdf" hidden ref={picker}
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file) onSelect(file)
+        }} />
+      <dialog ref={dialog} aria-label="Version history"
+        className="m-auto w-96 max-w-[90vw] rounded-xl p-5 text-sm text-slate-800 shadow-xl backdrop:bg-slate-950/40">
+        <div className="flex items-center justify-between pb-3">
+          <strong>Version history · #{record.document_id}</strong>
+          <button aria-label="Close history" onClick={() => dialog.current?.close()}><X size={18} /></button>
+        </div>
+        {error || (versions.length ? versions.map((v) => (
+          <div key={v.version} className="border-t border-slate-200 py-3">
+            <div className="break-all">{v.filename}</div>
+            <div className="text-xs text-slate-500">Version {v.version} · {v.chunks} chunks{v.version === versions[0].version && ' · Current'}</div>
+          </div>
+        )) : 'Loading history…')}
+      </dialog>
     </div>
   )
 }
@@ -714,7 +764,7 @@ function ActivityPage({
       <section className="indexed-ledger">
         <div className="section-heading"><div><span className="eyebrow">AVAILABLE RECORDS</span><h3>Document index</h3></div><span>{documents.length} total</span></div>
         {documents.length ? documents.map((document, index) => (
-          <div className="ledger-row" key={`${document.filename}-${index}`}>
+          <div className="ledger-row" key={document.document_id}>
             <span className="ledger-index">{String(index + 1).padStart(2, '0')}</span>
             <FileText size={17} />
             <strong>{document.filename}</strong>

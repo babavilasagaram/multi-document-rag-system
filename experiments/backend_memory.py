@@ -38,8 +38,9 @@ def main():
     from app.ingestion import pipeline
     from langchain_core.runnables import RunnableLambda
 
-    def fake_store(embedded_chunks, source, content_hash):
-        return {"status": "STORED", "chunks": len(embedded_chunks)}
+    def fake_store(embedded_chunks, source, content_hash, **options):
+        return {"status": "STORED", "chunks": len(embedded_chunks), "document_id": 1,
+                "version": 1, "filename": options["filename"]}
 
     lookup = MagicMock()
     lookup.__enter__.return_value.cursor.return_value.__enter__.return_value.fetchone.return_value = None

@@ -1,135 +1,131 @@
-
 import json
+import re
+from pathlib import Path
 
 from app.database.connection import get_connection
 
 
-def store_embeddings(embedded_chunks, source, content_hash):
-    """
-    Store document chunks with idempotent document ingestion.
+class DocumentNotFound(Exception):
+    pass
 
-    Returns:
-        dict: Ingestion status and chunk count.
-    """
 
-    if not embedded_chunks:
-        raise ValueError("No chunks provided for storage.")
+class DocumentConflict(Exception):
+    pass
 
-    if len(content_hash) != 64:
-        raise ValueError("Invalid SHA-256 hash.")
 
-    if not source:
-        raise ValueError("Document source cannot be empty.")
-
-    with get_connection() as conn:
-        with conn.cursor() as cursor:
-
-            # 1. Register the document if it does not exist.
-            cursor.execute(
-                """
-                INSERT INTO documents (source, content_hash)
-                VALUES (%s, %s)
-                ON CONFLICT (source) DO NOTHING;
-                """,
-                (source, content_hash)
-            )
-
-            # 2. Lock the document row to prevent concurrent replacement.
-            cursor.execute(
-                """
-                SELECT document_id, content_hash
-                FROM documents
-                WHERE source = %s
-                FOR UPDATE;
-                """,
-                (source,)
-            )
-
-            document_id, existing_hash = cursor.fetchone()
-
-            # 3. Skip unchanged documents.
-            if existing_hash.strip() == content_hash:
-                # A newly inserted document also has this hash.
-                cursor.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM document_chunks
-                    WHERE document_id = %s;
-                    """,
-                    (document_id,)
-                )
-
-                existing_count = cursor.fetchone()[0]
-
-                if existing_count > 0:
-                    return {
-                        "status": "SKIPPED",
-                        "source": source,
-                        "chunks": existing_count
-                    }
-
-            else:
-                # 4. Remove old chunks for a modified document.
-                cursor.execute(
-                    """
-                    DELETE FROM document_chunks
-                    WHERE document_id = %s;
-                    """,
-                    (document_id,)
-                )
-
-                cursor.execute(
-                    """
-                    UPDATE documents
-                    SET content_hash = %s,
-                        updated_at = NOW()
-                    WHERE document_id = %s;
-                    """,
-                    (content_hash, document_id)
-                )
-
-            # 5. Insert new chunks.
-            for chunk_index, chunk in enumerate(embedded_chunks):
-
-                vector = (
-                    "["
-                    + ",".join(map(str, chunk["embedding"]))
-                    + "]"
-                )
-
-                metadata = {
-                    **chunk["metadata"],
-                    "source": source
-                }
-
-                cursor.execute(
-                    """
-                    INSERT INTO document_chunks
-                    (
-                        document_id,
-                        chunk_index,
-                        content,
-                        metadata,
-                        embedding
-                    )
-                    VALUES (%s, %s, %s, %s::jsonb, %s::vector);
-                    """,
-                    (
-                        document_id,
-                        chunk_index,
-                        chunk["text"],
-                        json.dumps(metadata),
-                        vector
-                    )
-                )
-
-    print(
-        f"Stored {len(embedded_chunks)} chunks "
-        f"for document: {source}"
+def find_duplicate(cursor, content_hash):
+    cursor.execute(
+        """
+        SELECT d.document_id, d.current_version, v.original_filename, count(c.id)
+        FROM documents d
+        JOIN document_versions v ON (v.document_id, v.version) = (d.document_id, d.current_version)
+        JOIN document_chunks c ON (c.document_id, c.version) = (d.document_id, d.current_version)
+        WHERE d.content_hash = %s
+        GROUP BY d.document_id, d.current_version, v.original_filename
+        ORDER BY d.document_id LIMIT 1
+        """,
+        (content_hash,),
     )
+    row = cursor.fetchone()
+    if row:
+        return dict(document_id=row[0], version=row[1], filename=row[2],
+                    chunks=row[3], status="SKIPPED")
 
-    return {
-        "status": "STORED",
-        "source": source,
-        "chunks": len(embedded_chunks)
-    }
+
+def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
+                     document_id=None, expected_version=None):
+    """Append a complete revision and switch the active version in one transaction."""
+    if not embedded_chunks or not source or len(content_hash) != 64:
+        raise ValueError("Invalid document, hash or empty chunks")
+    upload = filename is not None
+    filename = filename or Path(source).name
+    with get_connection() as conn, conn.cursor() as cursor:
+        # Serialize equal-content uploads, including the first insert when
+        # there is no document row to lock. Recheck after embedding.
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (content_hash,))
+        if upload and document_id is None:
+            duplicate = find_duplicate(cursor, content_hash)
+            if duplicate:
+                return duplicate
+
+        inserted = None
+        if document_id is None:
+            cursor.execute(
+                """INSERT INTO documents (source, content_hash) VALUES (%s, %s)
+                   ON CONFLICT (source) DO NOTHING RETURNING document_id""",
+                (source, content_hash),
+            )
+            inserted = cursor.fetchone()
+            if inserted:
+                document_id, version = inserted[0], 1
+            else:
+                if upload:
+                    raise DocumentConflict("Upload identifier collision. Retry the upload.")
+                cursor.execute("SELECT document_id FROM documents WHERE source = %s", (source,))
+                document_id = cursor.fetchone()[0]
+        elif expected_version is None:
+            raise ValueError("Replacement requires expected_version")
+
+        if not inserted:
+            # Lock the identity first. A join can miss the revision created by
+            # another writer while this statement waits for its lock.
+            cursor.execute(
+                """SELECT source, current_version, content_hash FROM documents
+                   WHERE document_id = %s FOR UPDATE""",
+                (document_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                raise DocumentNotFound()
+            source, current, old_hash = row
+            if expected_version is not None and expected_version != current:
+                raise DocumentConflict("This document changed. Refresh before uploading again.")
+            if old_hash == content_hash:
+                cursor.execute(
+                    """SELECT original_filename, count(*) FROM active_document_chunks
+                       WHERE document_id = %s AND version = %s GROUP BY original_filename""",
+                    (document_id, current),
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    old_name, count = existing
+                    # An explicit, hash-matched upload can supply a missing
+                    # legacy name. Keep the original source and all chunks.
+                    if (upload and current == 1 and source == f"data/uploads/{old_name}"
+                            and re.fullmatch(r"[0-9a-f]{32}\.pdf", old_name)
+                            and filename != old_name):
+                        cursor.execute(
+                            """UPDATE document_versions SET original_filename = %s
+                               WHERE document_id = %s AND version = 1""",
+                            (filename, document_id),
+                        )
+                        return dict(document_id=document_id, version=1, source=source,
+                                    filename=filename, chunks=count, status="SKIPPED",
+                                    restored_name=True)
+                    return dict(document_id=document_id, version=current, source=source,
+                                filename=old_name, chunks=count, status="SKIPPED")
+            if upload and find_duplicate(cursor, content_hash):
+                raise DocumentConflict("This PDF is already indexed under another document.")
+            version = current + 1
+
+        cursor.execute(
+            """INSERT INTO document_versions (document_id, version, original_filename, content_hash)
+               VALUES (%s, %s, %s, %s)""",
+            (document_id, version, filename, content_hash),
+        )
+        cursor.executemany(
+            """INSERT INTO document_chunks
+               (document_id, version, chunk_index, content, metadata, embedding)
+               VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector)""",
+            ((document_id, version, index, chunk["text"],
+              json.dumps({**chunk["metadata"], "source": filename}),
+              "[" + ",".join(map(str, chunk["embedding"])) + "]")
+             for index, chunk in enumerate(embedded_chunks)),
+        )
+        cursor.execute(
+            """UPDATE documents SET current_version = %s, content_hash = %s, updated_at = NOW()
+               WHERE document_id = %s""",
+            (version, content_hash, document_id),
+        )
+    return dict(document_id=document_id, version=version, filename=filename, source=source,
+                chunks=len(embedded_chunks), status="STORED")

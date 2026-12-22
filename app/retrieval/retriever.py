@@ -15,9 +15,10 @@ def retrieve_documents(query, top_k=3):
                 SELECT
                 id,
                 content,
-                metadata,
+                metadata || jsonb_build_object('source', original_filename,
+                    'document_id', document_id, 'version', version),
                 1 - (embedding <=> %s::vector) AS similarity
-                FROM document_chunks
+                FROM active_document_chunks
                 ORDER BY embedding <=> %s::vector, id
                 LIMIT %s;
                 """,

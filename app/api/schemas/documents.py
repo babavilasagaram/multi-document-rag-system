@@ -4,16 +4,16 @@ from typing import Literal
 from pydantic import BaseModel
 
 
-class DocumentUploadResponse(BaseModel):
-    filename: str
-    status: Literal["STORED", "SKIPPED"]
-    chunks: int
-    message: str
-
-
 class DocumentItem(BaseModel):
+    document_id: int
+    version: int
     filename: str
     chunks: int
+
+
+class DocumentUploadResponse(DocumentItem):
+    status: Literal["STORED", "SKIPPED"]
+    message: str
 
 
 class DocumentListResponse(BaseModel):
