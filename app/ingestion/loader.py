@@ -1,6 +1,11 @@
 
 import pymupdf
+import sys
 from pathlib import Path
+
+
+class InvalidPDF(ValueError):
+    pass
 
 
 def extract_page_text(page):
@@ -41,8 +46,6 @@ def extract_page_text(page):
 
 def load_pdf(file_path: str):
 
-    documents = []
-
     pdf_path = Path(file_path)
 
     if not pdf_path.exists():
@@ -51,24 +54,29 @@ def load_pdf(file_path: str):
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError("Only PDF files are supported")
 
-    with pymupdf.open(pdf_path) as pdf:
+    try:
+        # On Windows a failed native open can retain a file lock through
+        # the exception traceback, preventing temporary upload cleanup.
+        if sys.platform == "win32":
+            with pymupdf.open(stream=pdf_path.read_bytes(), filetype="pdf") as pdf:
+                return _read_pages(pdf, pdf_path.name)
+        with pymupdf.open(pdf_path) as pdf:
+            return _read_pages(pdf, pdf_path.name)
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError) as exc:
+        raise InvalidPDF("Unreadable PDF") from exc
 
-        for page_number, page in enumerate(pdf, start=1):
 
-            text = extract_page_text(page)
-
-            if text.strip():
-
-                documents.append({
-                    "text": text,
-                    "metadata": {
-                        "source": pdf_path.name,
-                        "page": page_number
-                    }
-                })
+def _read_pages(pdf, name):
+    if pdf.needs_pass or not pdf.is_pdf:
+        raise InvalidPDF("A readable, unlocked PDF is required.")
+    documents = []
+    for page_number, page in enumerate(pdf, start=1):
+        text = extract_page_text(page)
+        if text.strip():
+            documents.append({"text": text, "metadata": {"source": name, "page": page_number}})
 
     if not documents:
-        raise ValueError(
+        raise InvalidPDF(
             "No extractable text found. "
             "The PDF may contain scanned images."
         )

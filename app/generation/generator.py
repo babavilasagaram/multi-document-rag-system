@@ -1,13 +1,14 @@
 
 import re
 
-from dotenv import load_dotenv
+from app.config import settings
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
 
-load_dotenv()
+if not settings.groq_api_key:
+    raise ValueError("GROQ_API_KEY is not configured.")
 
 
 # --------------------------------------------------
@@ -19,8 +20,11 @@ ABSTENTION_MESSAGE = (
 )
 
 llm = ChatGroq(
-    model="openai/gpt-oss-120b",
-    temperature=0
+    model=settings.llm_model,
+    api_key=settings.groq_api_key.get_secret_value(),
+    temperature=settings.llm_temperature,
+    timeout=settings.llm_timeout_seconds,
+    max_retries=settings.llm_max_retries,
 )
 
 
@@ -162,7 +166,7 @@ def generate_answer(
         for chunk in retrieved_chunks
     )
 
-    if best_similarity < 0.40:
+    if best_similarity < settings.similarity_threshold:
         return ABSTENTION_MESSAGE
 
     # 4.3 Build context and source mapping
@@ -204,9 +208,6 @@ Content:
         "context": context,
         "question": question
     }).strip()
-
-    print("\nRAW LLM RESPONSE:")
-    print(repr(response))
 
     # 4.5 Handle legitimate abstention
 
