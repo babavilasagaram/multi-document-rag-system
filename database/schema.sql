@@ -70,6 +70,9 @@ ON CONFLICT (document_id, version) DO NOTHING;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_document_version_chunk_index
     ON document_chunks (document_id, version, chunk_index);
+-- Older installations created this key either as a UNIQUE constraint
+-- (which owns its index) or as a standalone unique index.
+ALTER TABLE document_chunks DROP CONSTRAINT IF EXISTS uq_document_chunk_index;
 DROP INDEX IF EXISTS uq_document_chunk_index;
 CREATE INDEX IF NOT EXISTS documents_hash_idx ON documents (content_hash);
 
