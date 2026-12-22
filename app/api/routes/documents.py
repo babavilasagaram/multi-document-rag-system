@@ -1,11 +1,11 @@
 
-import logging
-import os
 from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
+from app.config import settings
+from app.observability import timed, event
 from app.database.connection import get_connection
 from app.database.vector_store import DocumentConflict, DocumentNotFound, find_duplicate
 from app.ingestion.pipeline import (
@@ -20,11 +20,7 @@ from app.api.schemas.documents import (
 )
 
 
-logger = logging.getLogger(__name__)
-
-MAX_FILE_SIZE = int(
-    os.getenv("MAX_UPLOAD_SIZE_MB", "20")
-) * 1024 * 1024
+MAX_FILE_SIZE = settings.max_upload_size_mb * 1024 * 1024
 
 router = APIRouter(
     prefix="/documents",
@@ -117,8 +113,10 @@ def process_upload(file, document_id=None, expected_version=None):
                 if row[0] != expected_version:
                     raise DocumentConflict("This document changed. Refresh before uploading again.")
 
-        result = ingest_pdf(file_path, filename=filename, document_id=document_id,
-                            expected_version=expected_version)
+        with timed("ingestion"):
+            result = ingest_pdf(file_path, filename=filename, document_id=document_id,
+                                expected_version=expected_version)
+        event("document_processed", chunks=result["chunks"], status=result["status"])
         message = ("This document is already indexed." if result["status"] == "SKIPPED"
                    else f"{filename} indexed as version {result['version']}.")
         if result.get("restored_name"):
@@ -129,16 +127,6 @@ def process_upload(file, document_id=None, expected_version=None):
         raise HTTPException(status_code=404, detail="Document not found.")
     except DocumentConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    except HTTPException:
-        raise
-
-    except Exception:
-        logger.exception("Document upload or ingestion failed.")
-
-        raise HTTPException(
-            status_code=500,
-            detail="Document ingestion failed.",
-        )
 
     finally:
         # Always remove the temporary PDF after processing.
@@ -157,50 +145,41 @@ def process_upload(file, document_id=None, expected_version=None):
 )
 def list_documents():
 
-    try:
-        with get_connection() as conn:
-            with conn.cursor() as cursor:
+    with get_connection() as conn:
+        with conn.cursor() as cursor:
 
-                cursor.execute(
-                    """
-                    SELECT
-                        d.document_id, d.current_version, v.original_filename,
-                        COUNT(c.id) AS chunks
-                    FROM documents d
-                    JOIN document_versions v
-                        ON (v.document_id, v.version) = (d.document_id, d.current_version)
-                    LEFT JOIN document_chunks c
-                        ON (c.document_id, c.version) = (d.document_id, d.current_version)
-                    GROUP BY
-                        d.document_id,
-                        d.current_version, v.original_filename,
-                        d.updated_at
-                    ORDER BY d.updated_at DESC;
-                    """
-                )
-
-                rows = cursor.fetchall()
-
-        documents = [
-            DocumentItem(
-                document_id=doc_id, version=version, filename=filename,
-                chunks=chunks,
+            cursor.execute(
+                """
+                SELECT
+                    d.document_id, d.current_version, v.original_filename,
+                    COUNT(c.id) AS chunks
+                FROM documents d
+                JOIN document_versions v
+                    ON (v.document_id, v.version) = (d.document_id, d.current_version)
+                LEFT JOIN document_chunks c
+                    ON (c.document_id, c.version) = (d.document_id, d.current_version)
+                GROUP BY
+                    d.document_id,
+                    d.current_version, v.original_filename,
+                    d.updated_at
+                ORDER BY d.updated_at DESC;
+                """
             )
-            for doc_id, version, filename, chunks in rows
-        ]
 
-        return DocumentListResponse(
-            documents=documents,
-            total=len(documents),
+            rows = cursor.fetchall()
+
+    documents = [
+        DocumentItem(
+            document_id=doc_id, version=version, filename=filename,
+            chunks=chunks,
         )
+        for doc_id, version, filename, chunks in rows
+    ]
 
-    except Exception:
-        logger.exception("Failed to retrieve documents.")
-
-        raise HTTPException(
-            status_code=500,
-            detail="Could not retrieve documents.",
-        )
+    return DocumentListResponse(
+        documents=documents,
+        total=len(documents),
+    )
 
 
 @router.get("/{document_id}/versions", response_model=list[DocumentItem])

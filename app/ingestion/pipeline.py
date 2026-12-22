@@ -1,6 +1,10 @@
 
 import hashlib
 from pathlib import Path
+import logging
+
+from app.config import DEFAULT_CHUNKING, settings
+from app.observability import event, timed
 
 from app.ingestion.loader import load_pdf
 from app.ingestion.chunker import chunk_documents
@@ -24,7 +28,10 @@ def calculate_file_hash(file_path):
 
 
 def version_hash(pdf_hash):
-    return hashlib.sha256(f"{pdf_hash}:{EXTRACTION_VERSION}".encode()).hexdigest()
+    signature = f"{pdf_hash}:{EXTRACTION_VERSION}"
+    if (settings.chunk_size, settings.chunk_overlap) != DEFAULT_CHUNKING:
+        signature += f":{settings.chunk_size}:{settings.chunk_overlap}"
+    return hashlib.sha256(signature.encode()).hexdigest()
 
 
 def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=None):
@@ -45,7 +52,8 @@ def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=N
     content_hash = version_hash(calculate_file_hash(pdf_path))
 
     # Load PDF.
-    documents = load_pdf(str(pdf_path))
+    with timed("pdf_extraction"):
+        documents = load_pdf(str(pdf_path))
 
     # Preserve the normalized source path.
     for document in documents:
@@ -55,7 +63,8 @@ def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=N
     chunks = chunk_documents(documents)
 
     # Generate embeddings.
-    embedded_chunks = embed_documents(chunks)
+    with timed("document_embedding"):
+        embedded_chunks = embed_documents(chunks)
 
     # Store or replace document.
     options = {}
@@ -84,14 +93,12 @@ def ingest_directory(directory_path):
     results = []
 
     for pdf_file in pdf_files:
-        print(f"\nProcessing: {pdf_file.name}")
-
         try:
             result = ingest_pdf(pdf_file)
             results.append(result)
 
         except Exception as e:
-            print(f"Failed: {pdf_file.name}: {e}")
+            event("directory_ingestion_failed", logging.ERROR, error_type=type(e).__name__)
 
             results.append({
                 "status": "FAILED",

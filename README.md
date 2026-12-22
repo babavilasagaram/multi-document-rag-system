@@ -103,6 +103,8 @@ The frontend supports the following operations:
 | Operation                    | API endpoint        | Method |
 | ---------------------------- | ------------------- | ------ |
 | Backend health check         | `/health`           | GET    |
+| Process liveness              | `/health/live`      | GET    |
+| Database and embedding readiness | `/health/ready`   | GET    |
 | Retrieve available documents | `/documents`        | GET    |
 | Upload a PDF document        | `/documents/upload` | POST   |
 | List version history         | `/documents/{id}/versions` | GET |
@@ -356,6 +358,39 @@ GROQ_API_KEY=your_groq_api_key
 ```
 
 Never commit your actual `.env` file or API keys.
+
+### Deployment settings and probes
+
+Install the updated backend requirements before restarting. Process variables
+override the project-root `.env`. See `.env.example` for the defaults. Use a
+JSON list of exact origins for `CORS_ORIGINS`. For a deployment on Neon,
+put the Neon DSN in the host's `DATABASE_URL` secret. `NEON_DATABASE_URL`
+is only for the separate comparison tool.
+
+Keep the existing `/health` for frontend compatibility. Configure the host's
+process check at `/health/live` and traffic readiness at `/health/ready`.
+Readiness checks the active document view and embeds a short string locally.
+It returns 503 on failure and never contacts Groq. Allow time for model loading
+at startup. Set the probe timeout above the database connection timeout.
+
+The default database connection timeout is 5 seconds per host and the
+transaction-local statement timeout is 30 seconds per statement. Groq uses
+the SDK's transient-error retry policy with one retry and a 30-second
+per-attempt timeout by default. These are not end-to-end deadlines. The API
+does not automatically replay uploads or database writes.
+
+Application logs use JSON with a request ID, route template, status and
+durations. The ID is returned as `X-Request-ID`. Error bodies retain
+`detail` and add `code` and `request_id`. Disable separate access logs
+that record raw URLs when deploying, for example on a POSIX host:
+
+```bash
+python -m uvicorn app.api.main:app --host 0.0.0.0 --port "$PORT" --no-access-log
+```
+
+Keep the default chunk size and overlap to preserve the current ingestion
+hash. A different configuration changes the hash for future ingestions.
+Use **New version** to re-index an existing document intentionally.
 
 ### Embedding configuration
 
@@ -645,10 +680,10 @@ the targeted suite in the same environment.
 ```bash
 python -m pip install -r requirements-test.txt
 python -m pip check
-python -m pytest -v tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py
+python -m pytest -v tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py tests/test_backend.py
 ```
 
-The suite runs 21 tests. The ONNX-only profile skips the real PyTorch
+The suite runs 43 tests. The ONNX-only profile skips the real PyTorch
 fallback check. Coverage includes the following.
 
 - API responses, upload checks and query handling.

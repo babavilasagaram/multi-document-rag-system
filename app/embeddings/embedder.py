@@ -1,13 +1,15 @@
 import logging
-import os
+import math
 from importlib.util import find_spec
 
-from dotenv import load_dotenv
+from app.config import settings
+from app.observability import event
 
 from .onnx_backend import MODEL, REVISION, direct_onnx
 
-load_dotenv()
-logger = logging.getLogger(__name__)
+
+class EmbeddingError(Exception):
+    pass
 
 
 class OnnxEmbeddings:
@@ -30,7 +32,7 @@ def load_backend(backend, batch_size):
         except Exception as exc:
             if backend == "onnx" or find_spec("langchain_huggingface") is None:
                 raise
-            logger.warning("ONNX initialization failed (%s), using PyTorch", type(exc).__name__)
+            event("embedding_fallback", logging.WARNING, error_type=type(exc).__name__, backend="torch")
 
     if find_spec("langchain_huggingface") is None:
         raise RuntimeError("PyTorch fallback requires pip install -r requirements.txt")
@@ -43,17 +45,27 @@ def load_backend(backend, batch_size):
     )
 
 
-model = load_backend(
-    os.getenv("EMBEDDING_BACKEND", "auto").strip().lower(),
-    int(os.getenv("EMBEDDING_BATCH_SIZE", "4")),
-)
+model = load_backend(settings.embedding_backend, settings.embedding_batch_size)
+backend = "onnx" if isinstance(model, OnnxEmbeddings) else "torch"
+event("embedding_loaded", backend=backend)
+
+
+def valid_vector(vector):
+    return len(vector) == 384 and all(map(math.isfinite, vector)) and any(vector)
 
 
 def embed_documents(chunks):
 
     texts = [chunk["text"] for chunk in chunks]
 
-    vectors = model.embed_documents(texts)
+    if not texts:
+        return []
+    try:
+        vectors = model.embed_documents(texts)
+        if len(vectors) != len(texts) or not all(map(valid_vector, vectors)):
+            raise ValueError("Invalid embedding output")
+    except Exception as exc:
+        raise EmbeddingError() from exc
 
     embedded_chunks = []
 
@@ -70,4 +82,10 @@ def embed_documents(chunks):
 
 def embed_query(query):
 
-    return model.embed_query(query)
+    try:
+        vector = model.embed_query(query)
+        if not valid_vector(vector):
+            raise ValueError("Invalid embedding output")
+        return vector
+    except Exception as exc:
+        raise EmbeddingError() from exc
