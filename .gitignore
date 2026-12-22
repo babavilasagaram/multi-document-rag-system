@@ -51,6 +51,7 @@ evaluation/test_questions.json
 
 # Additional local environments
 venv_audit/
+venv_onnx/
 
 # Uploaded user documents
 data/uploads/
