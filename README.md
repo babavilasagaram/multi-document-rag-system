@@ -27,7 +27,7 @@ It consists of two main components:
 - PDF text extraction using PyMuPDF.
 - Wide-page PDF handling using separate left/right extraction.
 - Recursive text chunking with configurable overlap.
-- Semantic embeddings using Sentence Transformers.
+- Direct ONNX Runtime embeddings with a PyTorch fallback.
 - PostgreSQL vector storage with pgvector.
 - SHA-256-based document version identification.
 - Extraction-version-aware re-ingestion.
@@ -215,7 +215,8 @@ Valid references are converted into source and page information.
 | Python                | Main programming language          |
 | FastAPI               | Backend API                        |
 | LangChain             | LLM prompt and generation pipeline |
-| Sentence Transformers | Embedding generation               |
+| ONNX Runtime          | Default CPU embedding inference    |
+| Sentence Transformers | PyTorch fallback                   |
 | all-MiniLM-L6-v2      | Embedding model                    |
 | Groq                  | LLM inference                      |
 | PostgreSQL            | Persistent storage                 |
@@ -328,6 +329,16 @@ GROQ_API_KEY=your_groq_api_key
 ```
 
 Never commit your actual `.env` file or API keys.
+
+### Embedding configuration
+
+The default `EMBEDDING_BACKEND=auto` loads direct CPU ONNX at startup and
+falls back to PyTorch if initialization fails. Set `onnx` to fail fast
+on memory-limited hosts, or `torch` to force the fallback. Both paths
+use the same MiniLM revision and `EMBEDDING_BATCH_SIZE=4` by default.
+Restart the backend after changing settings. The first run requires
+Hugging Face access unless the pinned model files are already cached.
+Both runtimes remain installed. Inference errors after startup propagate.
 
 ### B. Database Setup
 
@@ -592,10 +603,13 @@ No experimental prompt modification was adopted into the production generator so
 Run the automated test suite:
 
 ```bash
-python -m pytest -v
+python -m pytest -v tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py
 ```
 
-The current verified baseline contains six automated tests covering:
+This targeted suite contains 19 tests covering:
+
+- API responses, upload checks and query handling.
+- Embedding backend selection, initialization fallback and batch boundaries.
 
 - Chunk generation.
 - Metadata preservation.
@@ -606,7 +620,33 @@ The current verified baseline contains six automated tests covering:
 
 Other scripts under `tests/` are used for manual checks, integration workflows, retrieval experiments and generation experiments.
 
-The six-test baseline does not represent comprehensive end-to-end validation.
+Some other test modules run ingestion or external requests on import.
+Use the explicit list above to avoid collecting those scripts.
+
+### Backend benchmarks
+
+Install `psutil` and `httpx` in the backend environment for these Windows
+memory tests. Run each command from the repository root in a fresh process.
+
+```powershell
+python -m experiments.backend_memory auto
+python -m experiments.backend_memory torch
+python -m experiments.compare_database local
+python -m experiments.compare_database neon
+```
+
+The memory test runs a loopback Uvicorn server and client in one process.
+It requires local PostgreSQL and the two PDFs named in the script.
+It performs five queries and two temporary uploads with real extraction,
+chunking and embedding. Groq responses, duplicate lookup and storage are
+simulated. Peak working set includes the test client.
+
+The comparison uses a read-only transaction and the 20 canonical questions
+in `data/evaluation_dataset_expansion_v1.json`. The local target uses
+`DATABASE_URL` on localhost. The Neon target requires a separate
+`NEON_DATABASE_URL` in your private `.env`. Only IDs and similarity scores
+are retrieved for ranking comparisons. Matching ranks measure backend
+equivalence, not answer quality.
 
 ---
 
