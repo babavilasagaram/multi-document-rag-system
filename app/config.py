@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     db_connect_timeout_seconds: int = Field(5, ge=2, le=60)
     db_statement_timeout_ms: int = Field(30000, gt=0, le=600000)
     max_upload_size_mb: int = Field(20, gt=0)
+    reads_per_minute: int = Field(120, gt=0)
+    queries_per_minute: int = Field(15, gt=0)
+    uploads_per_minute: int = Field(10, gt=0)
+    max_documents_per_user: int = Field(50, gt=0)
+    max_uploads_per_day: int = Field(25, gt=0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     cors_origins: list[str] = [
         "http://localhost:8443", "http://localhost:5173",

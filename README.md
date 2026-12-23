@@ -409,6 +409,46 @@ documents to the first user who signs in. New installations use `database/schema
 
 ### Deployment settings and probes
 
+#### Account limits
+
+Apply the `CREATE TABLE IF NOT EXISTS api_rate_limits` statement from
+`database/schema.sql` to existing versioned, owner-aware databases before
+starting this release. New databases get it during schema initialization.
+Readiness checks that the table exists. The API needs SELECT, INSERT and
+UPDATE privileges on it. No stored document needs to be rewritten.
+
+| Setting | Default | Counts |
+| --- | ---: | --- |
+| READS_PER_MINUTE | 120 | Document lists and version histories |
+| QUERIES_PER_MINUTE | 15 | Questions |
+| UPLOADS_PER_MINUTE | 10 | New PDF and replacement requests |
+| MAX_DOCUMENTS_PER_USER | 50 | Stored document identities |
+| MAX_UPLOADS_PER_DAY | 25 | Saved revisions, including first uploads, in the previous 24 hours |
+
+The first three settings use fixed PostgreSQL clock minutes. Each account
+has at most one row per operation, shared by all workers. A duplicate consumes
+an upload attempt but no storage quota. A full library can still accept new
+versions. Existing content stays readable if limits are reduced. Temporary
+limits return 429 with `Retry-After`, and the document cap returns 403.
+These limits apply after authentication. Use hosting or proxy controls for
+anonymous traffic and request body limits.
+
+#### Hosted API and frontend
+
+Use a separate Google web client for the exact HTTPS frontend origin. Set
+the backend's `GOOGLE_CLIENT_ID` to that client and `CORS_ORIGINS` to a JSON
+array containing that origin. Keep the database URL and Groq key exclusively
+in the API service's secret settings. Set `VITE_API_BASE_URL` to the HTTPS
+API origin before building the frontend. Never put credentials in Vite variables.
+
+For a native Python service with the CPU fallback, build with
+`python -m pip install -r requirements.txt && python -m pip check && python -c "from app.embeddings.onnx_backend import cache_model; cache_model()"`.
+Use a writable `HF_HOME` inside the build output so weights persist at runtime.
+Start one worker with `python -m uvicorn app.api.main:app --host 0.0.0.0 --port "$PORT" --no-access-log`.
+Verify readiness and a protected request before promoting a frontend release.
+
+#### Configuration and probes
+
 Install the updated backend requirements before restarting. Process variables
 override the project-root `.env`. See `.env.example` for the defaults. Use a
 JSON list of exact origins for `CORS_ORIGINS`. For a deployment on Neon,
@@ -788,7 +828,11 @@ Use the explicit list above to avoid collecting those scripts.
 For database integration tests, provision a disposable local pgvector database
 named `rag_versions_test`, apply `database/schema.sql`, and set
 `VERSION_TEST_DSN` to its connection string with host `127.0.0.1`.
-Run `python -m pytest -q tests/test_versions.py`. These tests write revisions
+Run `python -m pytest -q tests/test_versions.py`. Set `RAG_LOAD_TEST=1` and
+add `-s` to run the optional 160-request mixed load test across eight signed
+test identities. It uses real embeddings, pgvector, and a local replacement
+for generation. Its latency excludes Groq and the public network.
+These tests write revisions
 and leave their records in the disposable database.
 
 ### Backend benchmarks

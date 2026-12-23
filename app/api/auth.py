@@ -2,10 +2,11 @@
 from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
+from app.api.limits import consume
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 keys = jwt.PyJWKClient("https://www.googleapis.com/oauth2/v3/certs", timeout=5)
@@ -53,7 +54,11 @@ def me(identity: Annotated[dict, Depends(authenticate)]):
     return identity
 
 
-def current_owner(identity: Annotated[dict, Depends(authenticate)]) -> str:
+def current_owner(request: Request, identity: Annotated[dict, Depends(authenticate)]) -> str:
+    operation = "read"
+    if request.method == "POST":
+        operation = "query" if request.scope["route"].path == "/query" else "upload"
+    consume(identity["sub"], operation)
     return identity["sub"]
 
 

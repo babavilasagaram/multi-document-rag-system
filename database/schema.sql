@@ -6,6 +6,15 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- Per-account fixed windows, shared across API workers and replicas.
+CREATE TABLE IF NOT EXISTS api_rate_limits (
+    owner_sub TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    window_start TIMESTAMPTZ NOT NULL,
+    hits INTEGER NOT NULL CHECK (hits > 0),
+    PRIMARY KEY (owner_sub, operation)
+);
+
 -- Sequences used by the existing database design
 CREATE SEQUENCE IF NOT EXISTS documents_document_id_seq;
 CREATE SEQUENCE IF NOT EXISTS document_chunks_id_seq;

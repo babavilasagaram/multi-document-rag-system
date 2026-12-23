@@ -1,5 +1,6 @@
 """Integration checks for a disposable pgvector database with database/schema.sql applied."""
 import os
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -34,6 +35,138 @@ def pdf(text):
     with pymupdf.open() as doc:
         doc.new_page().insert_text((72, 72), text)
         return doc.tobytes()
+
+
+def test_rate_windows(version_db, signed_token, monkeypatch):
+    from app.config import settings
+    from app.api.main import app
+
+    for key in ("reads_per_minute", "queries_per_minute", "uploads_per_minute"):
+        monkeypatch.setattr(settings, key, 1)
+    owner = uuid4().hex
+    a = TestClient(app, headers=signed_token(owner))
+    b = TestClient(app, headers=signed_token(uuid4().hex))
+    calls = [
+        lambda: a.get("/documents"),
+        lambda: a.post("/query", json={"question": "Any documents?"}),
+        lambda: a.post("/documents/upload", files={"file": ("invalid.pdf", b"bad")}),
+    ]
+    for call, status in zip(calls, [200, 200, 400]):
+        assert call().status_code == status
+        # Hold the window open if the test happens to cross a minute boundary.
+        version_db.execute("UPDATE api_rate_limits SET window_start = now() WHERE owner_sub = %s", (owner,))
+        denied = call()
+        assert denied.status_code == 429 and int(denied.headers["Retry-After"]) > 0
+    assert b.get("/documents").status_code == 200
+    version_db.execute("UPDATE api_rate_limits SET window_start = now() - interval '2 minutes' "
+                       "WHERE owner_sub = %s", (owner,))
+    assert a.get("/documents").status_code == 200
+
+
+def test_upload_quota_race(version_db, signed_token, monkeypatch):
+    from app.config import settings
+    from app.api.main import app
+
+    monkeypatch.setattr(settings, "max_documents_per_user", 1)
+    monkeypatch.setattr(settings, "max_uploads_per_day", 2)
+    owner = uuid4().hex
+    a = TestClient(app, headers=signed_token(owner))
+    b = TestClient(app, headers=signed_token(uuid4().hex))
+    data = [pdf(f"Report {i}") for i in range(5)]
+
+    def upload(i):
+        return a.post("/documents/upload", files={"file": ("test.pdf", data[i])})
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(upload, range(4)))
+    assert sorted(r.status_code for r in results) == [200, 403, 403, 403]
+    winner = next(i for i, r in enumerate(results) if r.status_code == 200)
+    doc = results[winner].json()["document_id"]
+    assert upload(winner).json()["status"] == "SKIPPED"
+    assert b.post("/documents/upload", files={"file": ("test.pdf", data[winner])}).status_code == 200
+    url = f"/documents/{doc}/versions?expected_version="
+    assert a.post(url + "1", files={"file": ("v2.pdf", data[4])}).status_code == 200
+    denied = a.post(url + "2", files={"file": ("v3.pdf", data[winner])})
+    assert denied.status_code == 429 and int(denied.headers["Retry-After"]) > 0
+    assert a.get("/documents").json()["total"] == 1
+    assert len(a.get(f"/documents/{doc}/versions").json()) == 2
+    version_db.execute("UPDATE document_versions SET indexed_at = now() - interval '25 hours' "
+                       "WHERE document_id = %s", (doc,))
+    assert a.post(url + "2", files={"file": ("v3.pdf", data[winner])}).status_code == 200
+
+
+def test_concurrent_request_budget(version_db, signed_token, monkeypatch):
+    from app.api.main import app
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "reads_per_minute", 7)
+    owner = uuid4().hex
+    headers = signed_token(owner)
+    # Seed one hit with a future window to eliminate wall-clock races.
+    version_db.execute("INSERT INTO api_rate_limits VALUES (%s, 'read', now() + interval '1 minute', 1)",
+                       (owner,))
+    with TestClient(app) as client, ThreadPoolExecutor(8) as pool:
+        responses = list(pool.map(lambda _: client.get("/documents", headers=headers), range(24)))
+    assert sorted(r.status_code for r in responses) == [200] * 6 + [429] * 18
+
+
+def test_concurrent_library_limits(version_db, monkeypatch):
+    from app.config import settings
+    from app.database.vector_store import QuotaExceeded, store_embeddings
+
+    monkeypatch.setattr(settings, "max_documents_per_user", 2)
+    owner = uuid4().hex
+
+    def insert(_):
+        try:
+            store_embeddings([{"text": "synthetic", "metadata": {}, "embedding": [1.] * 384}],
+                             uuid4().hex, uuid4().hex * 2, filename="test.pdf", owner_sub=owner)
+            return True
+        except QuotaExceeded:
+            return False
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(insert, range(12))) == 2
+    assert version_db.execute("SELECT count(*) FROM documents WHERE owner_sub = %s",
+                              (owner,)).fetchone() == (2,)
+
+
+@pytest.mark.skipif(os.getenv("RAG_LOAD_TEST") != "1", reason="Opt-in disposable load test")
+def test_mixed_load(version_db, signed_token, monkeypatch):
+    from app.api.main import app
+    from app.api.routes import query
+
+    def answer(question, chunks, cited_sources):
+        cited_sources.append(chunks[0]["metadata"])
+        return "Offline test"
+
+    monkeypatch.setattr(query, "generate_answer", answer)
+    identities = [signed_token(uuid4().hex) for _ in range(8)]
+    with TestClient(app) as client:
+        for i, headers in enumerate(identities):
+            result = client.post("/documents/upload", headers=headers,
+                                 files={"file": (f"plan-{i}.pdf", pdf(f"Project number {i}"))})
+            assert result.status_code == 200
+
+        def request(index):
+            user = index % len(identities)
+            headers = identities[user]
+            start = perf_counter()
+            if index // len(identities) % 2:
+                result = client.post("/query", headers=headers, json={"question": "Project number?"})
+                items = result.json()["sources"]
+            else:
+                result = client.get("/documents", headers=headers)
+                items = result.json()["documents"]
+            assert result.status_code == 200
+            assert [item["filename"] for item in items] == [f"plan-{user}.pdf"]
+            return perf_counter() - start
+
+        start = perf_counter()
+        with ThreadPoolExecutor(8) as pool:
+            durations = sorted(pool.map(request, range(160)))
+        print(f"LOAD 160 requests, 8 workers, {160 / (perf_counter() - start):.1f} req/s, "
+              f"p50={durations[79]:.3f}s p95={durations[151]:.3f}s")
 
 
 def test_account_isolation(version_db, signed_token, monkeypatch):
