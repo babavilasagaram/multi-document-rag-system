@@ -21,6 +21,7 @@ services:
       target: ${STAGE_PROFILE:-full}
     environment:
       DATABASE_URL: postgresql://stage:${STAGE_PASSWORD}@db:5432/rag_staging
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-staging.apps.googleusercontent.com}
       GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY}
       PORT: 8080
       CORS_ORIGINS: '["http://127.0.0.1:4173","http://localhost:4173"]'

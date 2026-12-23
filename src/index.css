@@ -1,6 +1,14 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
 @import 'tailwindcss';
 
+.account-actions { display: flex; align-items: center; gap: 10px; }
+.signin { display: grid; min-height: 100dvh; place-items: center; padding: 24px; background: var(--surface); }
+.signin section { width: min(100%, 420px); background: white; padding: clamp(22px, 5vw, 40px); border: 1px solid var(--border); border-radius: 22px; box-shadow: 0 12px 42px #1526580a; }
+.signin .brand { color: var(--ink); padding: 0; }
+.signin h1 { margin-top: 34px; font: 800 26px Manrope, sans-serif; letter-spacing: -.04em; }
+.signin p { margin: 12px 0 24px; color: var(--muted); line-height: 1.6; }
+.signin button { color: var(--blue); font-weight: 700; }
+
 :root {
   color: #111318;
   background: #fff;

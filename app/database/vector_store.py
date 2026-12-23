@@ -13,18 +13,18 @@ class DocumentConflict(Exception):
     pass
 
 
-def find_duplicate(cursor, content_hash):
+def find_duplicate(cursor, content_hash, owner_sub):
     cursor.execute(
         """
         SELECT d.document_id, d.current_version, v.original_filename, count(c.id)
         FROM documents d
         JOIN document_versions v ON (v.document_id, v.version) = (d.document_id, d.current_version)
         JOIN document_chunks c ON (c.document_id, c.version) = (d.document_id, d.current_version)
-        WHERE d.content_hash = %s
+        WHERE d.content_hash = %s AND d.owner_sub IS NOT DISTINCT FROM %s
         GROUP BY d.document_id, d.current_version, v.original_filename
         ORDER BY d.document_id LIMIT 1
         """,
-        (content_hash,),
+        (content_hash, owner_sub),
     )
     row = cursor.fetchone()
     if row:
@@ -33,7 +33,7 @@ def find_duplicate(cursor, content_hash):
 
 
 def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
-                     document_id=None, expected_version=None):
+                     document_id=None, expected_version=None, owner_sub=None):
     """Append a complete revision and switch the active version in one transaction."""
     if not embedded_chunks or not source or len(content_hash) != 64:
         raise ValueError("Invalid document, hash or empty chunks")
@@ -42,18 +42,18 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
     with get_connection() as conn, conn.cursor() as cursor:
         # Serialize equal-content uploads, including the first insert when
         # there is no document row to lock. Recheck after embedding.
-        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (content_hash,))
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{owner_sub}:{content_hash}",))
         if upload and document_id is None:
-            duplicate = find_duplicate(cursor, content_hash)
+            duplicate = find_duplicate(cursor, content_hash, owner_sub)
             if duplicate:
                 return duplicate
 
         inserted = None
         if document_id is None:
             cursor.execute(
-                """INSERT INTO documents (source, content_hash) VALUES (%s, %s)
+                """INSERT INTO documents (source, content_hash, owner_sub) VALUES (%s, %s, %s)
                    ON CONFLICT (source) DO NOTHING RETURNING document_id""",
-                (source, content_hash),
+                (source, content_hash, owner_sub),
             )
             inserted = cursor.fetchone()
             if inserted:
@@ -61,8 +61,12 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
             else:
                 if upload:
                     raise DocumentConflict("Upload identifier collision. Retry the upload.")
-                cursor.execute("SELECT document_id FROM documents WHERE source = %s", (source,))
-                document_id = cursor.fetchone()[0]
+                cursor.execute("SELECT document_id FROM documents WHERE source = %s "
+                               "AND owner_sub IS NOT DISTINCT FROM %s", (source, owner_sub))
+                row = cursor.fetchone()
+                if not row:
+                    raise DocumentConflict("Source is unavailable in this workspace.")
+                document_id = row[0]
         elif expected_version is None:
             raise ValueError("Replacement requires expected_version")
 
@@ -71,8 +75,8 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
             # another writer while this statement waits for its lock.
             cursor.execute(
                 """SELECT source, current_version, content_hash FROM documents
-                   WHERE document_id = %s FOR UPDATE""",
-                (document_id,),
+                   WHERE document_id = %s AND owner_sub IS NOT DISTINCT FROM %s FOR UPDATE""",
+                (document_id, owner_sub),
             )
             row = cursor.fetchone()
             if not row:
@@ -104,7 +108,7 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
                                     restored_name=True)
                     return dict(document_id=document_id, version=current, source=source,
                                 filename=old_name, chunks=count, status="SKIPPED")
-            if upload and find_duplicate(cursor, content_hash):
+            if upload and find_duplicate(cursor, content_hash, owner_sub):
                 raise DocumentConflict("This PDF is already indexed under another document.")
             version = current + 1
 

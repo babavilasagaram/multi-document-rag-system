@@ -34,7 +34,7 @@ def version_hash(pdf_hash):
     return hashlib.sha256(signature.encode()).hexdigest()
 
 
-def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=None):
+def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=None, owner_sub=None):
     """Load, chunk, embed and store a PDF idempotently."""
 
     pdf_path = Path(file_path).resolve()
@@ -74,6 +74,7 @@ def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=N
         embedded_chunks=embedded_chunks,
         source=source,
         content_hash=content_hash,
+        owner_sub=owner_sub,
         **options,
     )
 

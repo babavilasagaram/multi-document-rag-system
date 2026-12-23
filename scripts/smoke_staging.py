@@ -1,9 +1,16 @@
 """Run inside a fresh compose.staging.yaml API container. Makes one live Groq query."""
 import os
 import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
+import jwt
 import pymupdf
+import psycopg
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 from psycopg.conninfo import conninfo_to_dict
 
 
@@ -24,9 +31,24 @@ def main():
     db = conninfo_to_dict(os.getenv("DATABASE_URL", ""))
     if (db.get("host"), db.get("dbname"), db.get("user")) != ("db", "rag_staging", "stage"):
         sys.exit("Use only the disposable staging stack.")
-    with httpx.Client(base_url="http://127.0.0.1:8080", timeout=100, trust_env=False) as api:
+    with httpx.Client(base_url="http://127.0.0.1:8080", timeout=100, trust_env=False) as live:
         for path in ("/health", "/health/live", "/health/ready"):
-            print(path, check(api.get(path))["status"])
+            print(path, check(live.get(path))["status"])
+        check(live.get("/documents"), 401)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        if conn.execute("SELECT count(*) FROM documents").fetchone()[0]:
+            sys.exit("Use an empty staging database.")
+
+    # Replace only the key lookup in this test process. The live server never trusts test keys.
+    from app.api import auth, main as backend
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(time.time())
+    token = jwt.encode(dict(iss="https://accounts.google.com", sub="123456789",
+                            aud=auth.settings.google_client_id, iat=now, exp=now + 600),
+                       key, algorithm="RS256", headers={"kid": "test"})
+    with patch.object(auth.keys, "get_signing_key", return_value=SimpleNamespace(key=key.public_key())), \
+            TestClient(backend.app, headers={"Authorization": "Bearer " + token}) as api:
         if check(api.get("/documents"))["total"]:
             sys.exit("Expected an empty staging database. No changes made.")
         question = "What is the launch code for Project Marigold?"

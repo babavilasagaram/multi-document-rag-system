@@ -36,14 +36,78 @@ def pdf(text):
         return doc.tobytes()
 
 
-def test_document_lifecycle(version_db, monkeypatch):
+def test_account_isolation(version_db, signed_token, monkeypatch):
+    from app.api.main import app
+    from app.api.routes import query
+    from app.database.vector_store import DocumentNotFound, store_embeddings
+
+    alice, bob = uuid4().hex, uuid4().hex
+    a = TestClient(app, headers=signed_token(alice))
+    b = TestClient(app, headers=signed_token(bob))
+    shared = pdf("Both users have a plan")
+    private = pdf("Confidential roadmap for Alice")
+
+    def upload(client, name, data, path="/documents/upload"):
+        return client.post(path, files={"file": (name, data, "application/pdf")})
+
+    first = upload(a, "alice.pdf", shared).json()
+    secret = upload(a, "private.pdf", private).json()["document_id"]
+    path = f"/documents/{secret}/versions"
+    assert b.get("/documents", params={"owner_sub": alice}).json()["total"] == 0
+    assert b.get(path).status_code == 404
+    assert upload(b, "new.pdf", shared, path + "?expected_version=1").status_code == 404
+    with pytest.raises(DocumentNotFound):
+        store_embeddings([{}], "unused", "0" * 64, filename="new.pdf", document_id=secret,
+                         expected_version=1, owner_sub=bob)
+    assert len(a.get(path).json()) == 1
+    other = upload(b, "bob.pdf", shared).json()
+    assert other["status"] == "STORED" and other["document_id"] != first["document_id"]
+    assert b.get("/documents").json()["total"] == 1
+    assert a.get("/documents").json()["total"] == 2
+    observed = []
+
+    def capture(question, chunks, cited_sources):
+        observed.extend(chunks)
+        cited_sources.extend(c["metadata"] for c in chunks)
+        return "Test answer"
+
+    monkeypatch.setattr(query, "generate_answer", capture)
+    result = b.post("/query", json={"question": "Confidential roadmap for Alice", "owner_sub": alice})
+    assert [c["metadata"]["document_id"] for c in observed] == [other["document_id"]]
+    assert [s["filename"] for s in result.json()["sources"]] == ["bob.pdf"]
+
+
+def test_owner_upgrade(version_db):
+    from scripts.assign_owner import assign_owner
+
+    # Session-local legacy tables shadow real tables, including during DDL rollback.
+    db = version_db
+    db.execute("CREATE TEMP TABLE documents (document_id bigint, content_hash text, current_version int)")
+    db.execute("CREATE TEMP TABLE document_versions (document_id bigint, version int)")
+    db.execute("CREATE TEMP TABLE document_chunks (document_id bigint, version int, content text)")
+    db.execute("INSERT INTO documents VALUES (7, 'hash', 2)")
+    db.execute("INSERT INTO document_versions VALUES (7,1), (7,2)")
+    db.execute("INSERT INTO document_chunks VALUES (7,1,'old'), (7,2,'current')")
+    snapshot = "SELECT * FROM document_chunks JOIN document_versions USING(document_id, version) ORDER BY version"
+    before = db.execute(snapshot).fetchall()
+    assert assign_owner(db, "123") == ((1, 2, 2), 1)
+    assert db.execute("SELECT * FROM documents").fetchall() == [(7, "hash", 2)]
+    assert assign_owner(db, "123", True) == ((1, 2, 2), 1)
+    assert assign_owner(db, "123", True)[1] == 0
+    with pytest.raises(ValueError):
+        assign_owner(db, "456", True)
+    assert db.execute("SELECT * FROM documents").fetchall() == [(7, "hash", 2, "123")]
+    assert db.execute(snapshot).fetchall() == before
+
+
+def test_document_lifecycle(version_db, monkeypatch, signed_token):
     from app.api.main import app
     from app.generation import generator
     from app.retrieval.retriever import retrieve_documents
 
     token = uuid4().hex
     first, second = pdf("Earlier report " + token), pdf("Revised report " + token)
-    client = TestClient(app)
+    client = TestClient(app, headers=signed_token(token))
 
     def post(name, content, path="/documents/upload"):
         return client.post(path, files={"file": (name, content, "application/pdf")})
@@ -70,7 +134,7 @@ def test_document_lifecycle(version_db, monkeypatch):
     listing = client.get("/documents").json()["documents"]
     assert [d for d in listing if d["document_id"] == doc_id] == [history[0]]
     question = "Revised report " + token
-    hits = retrieve_documents(question, top_k=10000)
+    hits = retrieve_documents(question, top_k=10000, owner_sub=token)
     assert [h["metadata"]["version"] for h in hits if h["metadata"]["document_id"] == doc_id] == [2]
     monkeypatch.setattr(generator, "llm", RunnableLambda(lambda _: "Report [1]"))
     response = client.post("/query", json={"question": question}).json()
@@ -111,7 +175,7 @@ def test_atomicity_and_concurrency(version_db):
         assert sorted(pool.map(replace, range(2))) == [-1, 2]
 
 
-def test_legacy_name_recovery(version_db):
+def test_legacy_name_recovery(version_db, signed_token):
     from app.api.main import app
     from app.database.vector_store import store_embeddings
     from app.ingestion.pipeline import version_hash
@@ -122,12 +186,12 @@ def test_legacy_name_recovery(version_db):
     content = pdf("Archived report")
     original = store_embeddings(
         [{"text": "Archived report", "metadata": {"page": 1}, "embedding": [1.0] * 384}],
-        source, version_hash(sha256(content).hexdigest()),
+        source, version_hash(sha256(content).hexdigest()), owner_sub=filename,
     )
     doc_id = original["document_id"]
     sql = "SELECT id FROM document_chunks WHERE document_id = %s"
     before = version_db.execute(sql, (doc_id,)).fetchall()
-    response = TestClient(app).post(
+    response = TestClient(app, headers=signed_token(filename)).post(
         f"/documents/{doc_id}/versions?expected_version=1",
         files={"file": ("Archived report.pdf", content, "application/pdf")},
     )

@@ -43,6 +43,8 @@ import type {
   UploadResponse,
 } from './api/types'
 import { Brand } from './components/Brand'
+import { SignIn } from './components/SignIn'
+import { setSession } from './api/client'
 
 type Page = 'overview' | 'research' | 'documents' | 'activity' | 'settings'
 type ViewMode = 'grid' | 'list'
@@ -71,6 +73,24 @@ const pageTitles: Record<Page, string> = {
 }
 
 function App() {
+  const [account, setAccount] = useState<{ sub: string; email: string | null; expires: number }>()
+  const signOut = useCallback(() => {
+    setSession()
+    setAccount(undefined)
+  }, [])
+  useEffect(() => {
+    if (!account) return
+    const timer = window.setTimeout(signOut, Math.max(0, account.expires * 1000 - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [account, signOut])
+  if (!account) return <SignIn onSuccess={(token, user) => {
+    setSession({ token, end: signOut })
+    setAccount(user)
+  }} />
+  return <Workspace key={account.sub} account={account} signOut={signOut} />
+}
+
+function Workspace({ account, signOut }: { account: { sub: string; email: string | null }; signOut: () => void }) {
   const [page, setPage] = useState<Page>('overview')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [connection, setConnection] = useState<ConnectionState>('checking')
@@ -116,7 +136,10 @@ function App() {
             <span className="topbar-eyebrow">RAG WORKSPACE</span>
             <h1>{pageTitles[page]}</h1>
           </div>
-          <ConnectionBadge state={connection} />
+          <div className="account-actions">
+            <ConnectionBadge state={connection} />
+            <button className="button secondary small" title={account.email || account.sub} onClick={signOut}>Sign out</button>
+          </div>
         </header>
 
         <main>
@@ -142,7 +165,7 @@ function App() {
           {page === 'activity' && (
             <ActivityPage documents={documents} connection={connection} loading={documentsLoading} />
           )}
-          {page === 'settings' && <SettingsPage connection={connection} onRefresh={loadData} />}
+          {page === 'settings' && <SettingsPage account={account} connection={connection} onRefresh={loadData} />}
         </main>
       </div>
     </div>
@@ -777,7 +800,7 @@ function ActivityPage({
   )
 }
 
-function SettingsPage({ connection, onRefresh }: { connection: ConnectionState; onRefresh: () => void }) {
+function SettingsPage({ account, connection, onRefresh }: { account: { sub: string; email: string | null }; connection: ConnectionState; onRefresh: () => void }) {
   return (
     <div className="page settings-page">
       <section className="page-intro">
@@ -791,6 +814,12 @@ function SettingsPage({ connection, onRefresh }: { connection: ConnectionState; 
           <button><BookOpen size={17} /> Application</button>
         </nav>
         <div className="settings-content">
+          <section className="settings-group">
+            <div className="setting-row">
+              <div><strong>Google account ID</strong><span>{account.email}</span></div>
+              <code>{account.sub}</code>
+            </div>
+          </section>
           <section className="settings-group">
             <div className="settings-heading"><div><span className="eyebrow">BACKEND</span><h3>API connection</h3></div><ConnectionBadge state={connection} /></div>
             <div className="setting-row">
