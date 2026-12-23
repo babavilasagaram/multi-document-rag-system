@@ -34,7 +34,7 @@ def query_documents(request: QueryRequest, owner: Owner):
     # 2. Generate an answer using the existing RAG generator.
     cited = []
     with timed("generation"):
-        answer = generate_answer(question, retrieved_chunks, cited_sources=cited)
+        answer = generate_answer(question, retrieved_chunks, cited_sources=cited, owner_sub=owner)
     event("query_result", chunks=len(retrieved_chunks), citations=len(cited))
 
     # 3. Extract sources actually cited in the answer.

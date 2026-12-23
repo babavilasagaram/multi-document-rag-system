@@ -1,7 +1,13 @@
 
 import re
+import logging
+from time import sleep
+
+import groq
+import psycopg
 
 from app.config import settings
+from app.observability import event, provider
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
@@ -24,7 +30,9 @@ llm = ChatGroq(
     api_key=settings.groq_api_key.get_secret_value(),
     temperature=settings.llm_temperature,
     timeout=settings.llm_timeout_seconds,
-    max_retries=settings.llm_max_retries,
+    # Retry explicitly so every provider attempt has its own reservation.
+    max_retries=0,
+    max_tokens=settings.llm_max_output_tokens,
 )
 
 
@@ -133,12 +141,50 @@ def validate_and_format_citations(response, sources, cited_sources=None):
 # 4. Answer Generation
 # --------------------------------------------------
 
+def invoke_model(rendered, owner_sub):
+    # For the configured byte-level model, input bytes conservatively cover
+    # text tokens. Allow additional room for the provider's chat framing.
+    reserved = len(rendered.to_string().encode("utf-8")) + 512 + settings.llm_max_output_tokens
+    for attempt in range(settings.llm_max_retries + 1):
+        if owner_sub is not None:
+            from app.database import budget
+            day = budget.reserve(owner_sub, reserved)
+        try:
+            result = llm.invoke(rendered)
+        except Exception as exc:
+            provider.labels("error").inc()
+            transient = isinstance(exc, (groq.APIConnectionError, groq.InternalServerError))
+            if not transient or attempt >= settings.llm_max_retries:
+                raise
+            sleep(0.5 * 2**attempt)
+            continue
+
+        if owner_sub is None:
+            return result
+        usage = getattr(result, "usage_metadata", None)
+        try:
+            reported = budget.settle(owner_sub, day, reserved, usage)
+        except (psycopg.Error, RuntimeError):
+            # The reservation was committed before the call. Do not retry
+            # a successful generation if the accounting update failed.
+            event("usage_settlement_failed", logging.ERROR)
+            reported = False
+        if reported:
+            event("generation_usage", input_tokens=usage["input_tokens"],
+                  output_tokens=usage["output_tokens"], total_tokens=usage["total_tokens"])
+        else:
+            event("usage_unconfirmed", logging.WARNING, reserved=reserved)
+        provider.labels("reported" if reported else "unconfirmed").inc()
+        return result
+
+
 def generate_answer(
     question,
     retrieved_chunks,
     prompt_template=None,
     *,
     cited_sources=None,
+    owner_sub=None,
 ):
     """
     Generate an answer using retrieved document chunks.
@@ -198,16 +244,11 @@ Content:
 
     active_prompt = prompt_template or prompt
 
-    generation_chain = (
-        active_prompt
-        | llm
-        | StrOutputParser()
-    )
-
-    response = generation_chain.invoke({
+    rendered = active_prompt.invoke({
         "context": context,
         "question": question
-    }).strip()
+    })
+    response = StrOutputParser().invoke(invoke_model(rendered, owner_sub)).strip()
 
     # 4.5 Handle legitimate abstention
 

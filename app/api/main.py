@@ -10,13 +10,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from app.api import auth
+from app.api import auth, monitoring
+from app.database.budget import BudgetExceeded
 from app.api.routes import documents, query
 from app.config import settings
 from app.database.connection import get_connection
 from app.embeddings import embedder
 from app.ingestion.loader import InvalidPDF
-from app.observability import event, request_id
+from app.observability import event, request_id, requests, inflight, latency
 
 app = FastAPI(
     title="Multi-Document RAG API",
@@ -49,6 +50,11 @@ async def http_error(request: Request, exc: HTTPException):
     return error_response(exc.status_code, f"http_{exc.status_code}", exc.detail, exc.headers)
 
 
+@app.exception_handler(BudgetExceeded)
+async def budget_error(request: Request, exc: BudgetExceeded):
+    return error_response(429, "daily_budget_exceeded", str(exc), {"Retry-After": str(exc.retry)})
+
+
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request: Request, exc: RequestValidationError):
     return error_response(422, "invalid_request", "Check the required fields and their allowed values.")
@@ -57,6 +63,7 @@ async def invalid_request(request: Request, exc: RequestValidationError):
 @app.middleware("http")
 async def track_request(request: Request, call_next):
     token = request_id.set(uuid4().hex)
+    inflight.inc()
     start = perf_counter()
     try:
         failure = None
@@ -71,13 +78,17 @@ async def track_request(request: Request, call_next):
         response.headers["X-Request-ID"] = request_id.get()
         response.headers["Cache-Control"] = "no-store"
         route = getattr(request.scope.get("route"), "path", "unmatched")
+        elapsed = perf_counter() - start
+        requests.labels(route, str(response.status_code)).inc()
+        latency.labels(route).observe(elapsed)
         level = logging.ERROR if response.status_code >= 500 else (
             logging.WARNING if response.status_code >= 400 else logging.INFO
         )
         event("request", level, method=request.method, route=route, status=response.status_code,
-              duration_ms=round((perf_counter() - start) * 1000, 2), error_type=failure)
+              duration_ms=round(elapsed * 1000, 2), error_type=failure)
         return response
     finally:
+        inflight.dec()
         request_id.reset(token)
 
 
@@ -104,6 +115,8 @@ def ready():
         with get_connection() as conn:
             conn.execute("SELECT owner_sub FROM documents LIMIT 0")
             conn.execute("SELECT owner_sub, operation, window_start, hits FROM api_rate_limits LIMIT 0")
+            conn.execute("SELECT usage_day, account, charged, input_tokens, output_tokens, attempts, reported "
+                         "FROM generation_usage LIMIT 0")
             conn.execute("SELECT id, version, embedding FROM active_document_chunks LIMIT 0")
         checks["database"] = "ok"
     except Exception as exc:
@@ -121,5 +134,6 @@ def ready():
 
 
 app.include_router(auth.router)
+app.include_router(monitoring.router)
 app.include_router(documents.router)
 app.include_router(query.router)

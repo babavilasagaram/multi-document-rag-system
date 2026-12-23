@@ -447,6 +447,55 @@ Use a writable `HF_HOME` inside the build output so weights persist at runtime.
 Start one worker with `python -m uvicorn app.api.main:app --host 0.0.0.0 --port "$PORT" --no-access-log`.
 Verify readiness and a protected request before promoting a frontend release.
 
+#### Generation budgets and monitoring
+
+Before starting this release on an existing database, back up and verify a
+restore. Run just the additive `CREATE TABLE IF NOT EXISTS generation_usage`
+statement from `database/schema.sql`. The API needs SELECT, INSERT and UPDATE
+on this table. Do not reset counters during a deploy. Old releases can ignore
+the table during rollback.
+
+The API reserves generation capacity in PostgreSQL after retrieval passes the
+similarity threshold. Limits apply across workers and reset at 00:00 UTC.
+
+| Setting | Default | Purpose |
+| --- | ---: | --- |
+| `LLM_DAILY_TOKENS` | 1,000,000 | All accounts combined |
+| `LLM_USER_DAILY_TOKENS` | 100,000 | Per verified account |
+| `LLM_MAX_OUTPUT_TOKENS` | 2,048 | Per model response, including reasoning where applicable |
+
+Set either daily limit to zero to stop new API generations. Listing, history
+and uploads still work. An over-budget request returns 429 with the code
+`daily_budget_exceeded` and a `Retry-After` header. No provider call is made
+for an empty library or retrieval below the threshold.
+
+The estimate for the configured model is formatted prompt bytes plus 512 for
+chat framing plus the output cap. The remaining budget must cover this
+reservation. Successful calls reconcile to reported token usage, including
+any excess. Verify this estimate when changing models. Errors, missing usage
+and interrupted settlements retain the reservation until the UTC reset.
+The ledger stores one row per Google subject and day plus a shared total.
+It contains no prompts, documents or generated text. Direct offline experiments
+without an owner and other uses of the provider key are outside this API budget.
+Set provider-side spending limits separately for financial protection.
+
+For the hosted API, store a unique random `METRICS_TOKEN` (at least 32
+characters) in the backend and your private local `.env`. Never prefix it
+with `VITE_`. Run `python -m scripts.monitor` for a read-only snapshot.
+The command exits 2 when daily usage reaches 80% or the global budget is zero.
+The protected `GET /metrics` endpoint requires a bearer token and returns
+404 when disabled. Request counters, latency histograms, stage timings,
+in-flight requests and RSS are per worker and reset at restart. Daily budget
+gauges read the shared ledger. Avoid summing those gauges across replicas.
+
+The API logs budget warnings and denials, unconfirmed usage and settlement
+failures. For historical charts and alert evaluation, configure a separate
+Prometheus server with [the scrape configuration](monitoring/prometheus.yml),
+mount the token outside the repo and configure Alertmanager destinations.
+[Alert rules](monitoring/alerts.yml) cover scrape failures, API errors, slow
+queries, usage reconciliation and budget pressure. Continuous scraping
+can prevent an idle service from sleeping and consume hosting hours.
+
 #### Configuration and probes
 
 Install the updated backend requirements before restarting. Process variables
@@ -464,7 +513,7 @@ at startup. Set the probe timeout above the database connection timeout.
 
 The default database connection timeout is 5 seconds per host and the
 transaction-local statement timeout is 30 seconds per statement. Groq uses
-the SDK's transient-error retry policy with one retry and a 30-second
+an explicit retry for connection failures and server errors, with one retry and a 30-second
 per-attempt timeout by default. These are not end-to-end deadlines. The API
 does not automatically replay uploads or database writes.
 
@@ -804,10 +853,10 @@ the targeted suite in the same environment.
 ```bash
 python -m pip install -r requirements-test.txt
 python -m pip check
-python -m pytest -v tests/test_auth.py tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py tests/test_backend.py
+python -m pytest -v tests/test_auth.py tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py tests/test_backend.py tests/test_monitoring.py
 ```
 
-The suite runs 50 tests. The ONNX-only profile skips the real PyTorch
+The ONNX-only profile skips the real PyTorch
 fallback check. Coverage includes the following.
 
 - API responses, upload checks and query handling.
@@ -832,6 +881,12 @@ Run `python -m pytest -q tests/test_versions.py`. Set `RAG_LOAD_TEST=1` and
 add `-s` to run the optional 160-request mixed load test across eight signed
 test identities. It uses real embeddings, pgvector, and a local replacement
 for generation. Its latency excludes Groq and the public network.
+For a sustained run, set `RAG_SOAK_SECONDS=300` and run
+`python -m pytest -q -s tests/test_versions.py::test_sustained_load`.
+Eight workers alternate between reads and queries with synthetic libraries.
+The test checks isolation, accounts for every simulated generation and prints
+latency percentiles, throughput and process memory. It raises limits in the
+test process only. The default suite tests enforcement separately.
 These tests write revisions
 and leave their records in the disposable database.
 

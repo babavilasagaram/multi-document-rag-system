@@ -258,6 +258,7 @@ def test_query_answerable_question():
             "retrieve_documents",
             return_value=retrieved_chunks
         ),
+        patch("app.database.budget.reserve"),
         patch("app.generation.generator.llm", RunnableLambda(
             lambda _: "The Transformer uses eight attention heads.[1]"
         ))

@@ -6,6 +6,18 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- UTC usage ledger. Empty account is reserved for the application total.
+CREATE TABLE IF NOT EXISTS generation_usage (
+    usage_day date NOT NULL,
+    account text NOT NULL,
+    charged bigint NOT NULL CHECK (charged >= 0),
+    input_tokens bigint NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+    output_tokens bigint NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    attempts bigint NOT NULL DEFAULT 1,
+    reported bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (usage_day, account)
+);
+
 -- Per-account fixed windows, shared across API workers and replicas.
 CREATE TABLE IF NOT EXISTS api_rate_limits (
     owner_sub TEXT NOT NULL,
