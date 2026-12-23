@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!requirements-onnx.txt
+!app/
+!app/**/
+!app/**/*.py
