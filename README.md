@@ -461,6 +461,37 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 For deployment, replace this value with the deployed backend URL.
 
+### Private Linux staging with Docker Compose
+
+Run from the repository root in PowerShell with Docker Desktop in Linux mode
+and a working `GROQ_API_KEY` in the ignored `.env` file. The API listens on
+`127.0.0.1:18080`. Compose uses its own temporary pgvector database and
+ignores your local and Neon database URLs. Stopping the database discards
+all staging data. Use synthetic documents only.
+
+The default build includes ONNX and the CPU PyTorch fallback. For an
+ONNX-only run, set `$env:STAGE_PROFILE = 'onnx'` before starting the stack.
+The first startup needs network access to download model weights.
+
+```powershell
+$env:STAGE_PASSWORD = [guid]::NewGuid().ToString('N')
+docker compose -p rag-smoke -f compose.staging.yaml up --build -d --wait --wait-timeout 240
+Get-Content -Raw scripts/smoke_staging.py | docker compose -p rag-smoke -f compose.staging.yaml exec -T api python -
+```
+
+The smoke test requires an empty database. It checks health, empty retrieval,
+duplicate uploads, version history and stale updates. It sends a synthetic
+question and passage to Groq and checks the answer against version 2, page 1.
+To try the UI, build it with `VITE_API_BASE_URL=http://127.0.0.1:18080` and
+preview it at `http://127.0.0.1:4173`.
+
+Run this in the same shell after testing, including after a failed run.
+
+```powershell
+docker compose -p rag-smoke -f compose.staging.yaml down
+Remove-Item Env:STAGE_PASSWORD
+```
+
 ---
 
 ## 9. Supplying PDF Documents
@@ -742,8 +773,8 @@ equivalence, not answer quality.
 - Citation validation does not establish semantic entailment between claims and cited passages.
 - The retrieval evaluation dataset is small and focused on one research paper.
 - Automated test coverage is limited.
-- Clean backend installs were verified on Windows x86-64 with cached model weights.
-  Linux deployment and first-time model downloads still need validation.
+- Clean installs were verified on Windows x86-64 with cached weights and in
+  local Linux Docker staging with first-time model downloads.
 - Production-scale performance, concurrency and reliability have not been established.
 - The application has not yet been validated under production deployment conditions.
 

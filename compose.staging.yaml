@@ -1,0 +1,37 @@
+# Disposable staging only. The database lives in RAM and has no published port.
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_DB: rag_staging
+      POSTGRES_USER: stage
+      POSTGRES_PASSWORD: ${STAGE_PASSWORD:?Set a random staging password}
+    tmpfs:
+      - /var/lib/postgresql
+    volumes:
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "stage", "-d", "rag_staging"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    build:
+      context: .
+      target: ${STAGE_PROFILE:-full}
+    environment:
+      DATABASE_URL: postgresql://stage:${STAGE_PASSWORD}@db:5432/rag_staging
+      GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY}
+      PORT: 8080
+      CORS_ORIGINS: '["http://127.0.0.1:4173","http://localhost:4173"]'
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=10)"]
+      interval: 15s
+      timeout: 12s
+      start_period: 120s
+      retries: 3
