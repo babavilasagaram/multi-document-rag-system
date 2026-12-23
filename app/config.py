@@ -15,6 +15,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8-sig",
     )
     # Offline embedding and chunking tools don't need service credentials.
+    google_client_id: str = ""
     database_url: SecretStr | None = None
     groq_api_key: SecretStr | None = None
     embedding_backend: Literal["auto", "onnx", "torch"] = "auto"

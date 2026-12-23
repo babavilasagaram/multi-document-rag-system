@@ -11,6 +11,7 @@ from app.api.routes import query as query_route
 
 
 client = TestClient(app)
+pytestmark = pytest.mark.usefixtures("authenticated_client")
 
 
 def mock_connection(fetchone=None, fetchall=None):

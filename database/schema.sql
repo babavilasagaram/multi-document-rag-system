@@ -74,6 +74,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_document_version_chunk_index
 -- (which owns its index) or as a standalone unique index.
 ALTER TABLE document_chunks DROP CONSTRAINT IF EXISTS uq_document_chunk_index;
 DROP INDEX IF EXISTS uq_document_chunk_index;
+-- NULL is the private offline corpus. HTTP requests always require a Google subject.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_sub TEXT;
+CREATE INDEX IF NOT EXISTS documents_owner_hash_idx ON documents (owner_sub, content_hash);
 CREATE INDEX IF NOT EXISTS documents_hash_idx ON documents (content_hash);
 
 DO $$

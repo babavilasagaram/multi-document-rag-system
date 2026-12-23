@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
+from app.api.auth import Owner
 from app.config import settings
 from app.observability import timed, event
 from app.database.connection import get_connection
@@ -40,17 +41,17 @@ UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
     "/upload",
     response_model=DocumentUploadResponse,
 )
-def upload_document(file: UploadFile = File(...)):
-    return process_upload(file)
+def upload_document(owner: Owner, file: UploadFile = File(...)):
+    return process_upload(owner, file)
 
 
 @router.post("/{document_id}/versions", response_model=DocumentUploadResponse)
-def upload_version(document_id: int, file: UploadFile = File(...),
+def upload_version(owner: Owner, document_id: int, file: UploadFile = File(...),
                    expected_version: int = Query(..., ge=1)):
-    return process_upload(file, document_id, expected_version)
+    return process_upload(owner, file, document_id, expected_version)
 
 
-def process_upload(file, document_id=None, expected_version=None):
+def process_upload(owner, file, document_id=None, expected_version=None):
     filename = PureWindowsPath(file.filename or "").name.strip()
 
     if Path(filename).suffix.lower() != ".pdf" or any(ord(ch) < 32 for ch in filename):
@@ -101,12 +102,12 @@ def process_upload(file, document_id=None, expected_version=None):
 
         with get_connection() as conn, conn.cursor() as cursor:
             if document_id is None:
-                duplicate = find_duplicate(cursor, content_hash)
+                duplicate = find_duplicate(cursor, content_hash, owner)
                 if duplicate:
                     return DocumentUploadResponse(**duplicate, message="This document is already indexed.")
             else:
-                cursor.execute("SELECT current_version FROM documents WHERE document_id = %s",
-                               (document_id,))
+                cursor.execute("SELECT current_version FROM documents WHERE document_id = %s AND owner_sub = %s",
+                               (document_id, owner))
                 row = cursor.fetchone()
                 if not row:
                     raise DocumentNotFound()
@@ -115,7 +116,7 @@ def process_upload(file, document_id=None, expected_version=None):
 
         with timed("ingestion"):
             result = ingest_pdf(file_path, filename=filename, document_id=document_id,
-                                expected_version=expected_version)
+                                expected_version=expected_version, owner_sub=owner)
         event("document_processed", chunks=result["chunks"], status=result["status"])
         message = ("This document is already indexed." if result["status"] == "SKIPPED"
                    else f"{filename} indexed as version {result['version']}.")
@@ -143,7 +144,7 @@ def process_upload(file, document_id=None, expected_version=None):
     "",
     response_model=DocumentListResponse,
 )
-def list_documents():
+def list_documents(owner: Owner):
 
     with get_connection() as conn:
         with conn.cursor() as cursor:
@@ -158,12 +159,13 @@ def list_documents():
                     ON (v.document_id, v.version) = (d.document_id, d.current_version)
                 LEFT JOIN document_chunks c
                     ON (c.document_id, c.version) = (d.document_id, d.current_version)
+                WHERE d.owner_sub = %s
                 GROUP BY
                     d.document_id,
                     d.current_version, v.original_filename,
                     d.updated_at
                 ORDER BY d.updated_at DESC;
-                """
+                """, (owner,)
             )
 
             rows = cursor.fetchall()
@@ -183,14 +185,15 @@ def list_documents():
 
 
 @router.get("/{document_id}/versions", response_model=list[DocumentItem])
-def list_versions(document_id: int):
+def list_versions(document_id: int, owner: Owner):
     with get_connection() as conn:
         rows = conn.execute(
             """SELECT v.version, v.original_filename, count(c.id)
                FROM document_versions v LEFT JOIN document_chunks c USING (document_id, version)
-               WHERE v.document_id = %s
+               JOIN documents d ON d.document_id = v.document_id
+               WHERE v.document_id = %s AND d.owner_sub = %s
                GROUP BY v.version, v.original_filename ORDER BY v.version DESC""",
-            (document_id,),
+            (document_id, owner),
         ).fetchall()
     if not rows:
         raise HTTPException(status_code=404, detail="Document not found.")

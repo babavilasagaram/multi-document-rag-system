@@ -3,7 +3,7 @@ from app.database.connection import get_connection
 from app.embeddings.embedder import embed_query
 
 
-def retrieve_documents(query, top_k=3):
+def retrieve_documents(query, top_k=3, *, owner_sub=None):
 
     query_embedding = embed_query(query)
     vector = "[" + ",".join(map(str, query_embedding)) + "]"
@@ -18,11 +18,13 @@ def retrieve_documents(query, top_k=3):
                 metadata || jsonb_build_object('source', original_filename,
                     'document_id', document_id, 'version', version),
                 1 - (embedding <=> %s::vector) AS similarity
-                FROM active_document_chunks
+                FROM active_document_chunks a
+                WHERE EXISTS (SELECT 1 FROM documents d WHERE d.document_id = a.document_id
+                              AND d.owner_sub IS NOT DISTINCT FROM %s)
                 ORDER BY embedding <=> %s::vector, id
                 LIMIT %s;
                 """,
-                (vector, vector, top_k)
+                (vector, owner_sub, vector, top_k)
             )
 
             results = cursor.fetchall()
@@ -44,7 +46,7 @@ def retrieve_multi_query(
     queries,
     top_k_per_query=5,
     final_k=10,
-    rrf_k=60
+    rrf_k=60, *, owner_sub=None
 ):
     # Basic input validation
     if not queries:
@@ -70,7 +72,7 @@ def retrieve_multi_query(
 
         results = retrieve_documents(
             query,
-            top_k=top_k_per_query
+            top_k=top_k_per_query, owner_sub=owner_sub
         )
 
         for rank, chunk in enumerate(results, start=1):

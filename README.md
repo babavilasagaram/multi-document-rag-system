@@ -355,9 +355,53 @@ Create a `.env` file in the project root using `.env.example` as a reference.
 DATABASE_URL=postgresql://username:password@localhost:5432/rag_db
 
 GROQ_API_KEY=your_groq_api_key
+GOOGLE_CLIENT_ID=your-web-client-id.apps.googleusercontent.com
 ```
 
 Never commit your actual `.env` file or API keys.
+
+### Google Sign-In and document ownership
+
+Create a [Google OAuth web client](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid).
+Authorize the exact JavaScript origins used by the UI, including the development
+port and the HTTPS deployment origin. Match them in `CORS_ORIGINS`. Set only
+the public web client ID on the backend. No Google client secret is required.
+Use HTTPS outside localhost. Restrict access in Google Cloud before opening
+the service to users who can consume your Groq quota.
+
+The browser obtains the client ID from `GET /auth/config`, uses Google's
+button and checks the ID token via `GET /auth/me`. Every document and query
+request requires `Authorization: Bearer <Google ID token>`. The API checks
+the signature, issuer, audience and expiry before using the Google subject
+as owner. Sign-out clears the in-memory credential and workspace. Refreshing
+requires sign-in again. An issued token remains usable until expiry.
+
+All document operations use the owner's scope, including duplicate checks,
+version changes, retrieval before ranking and citations. Foreign document IDs
+return 404. Direct database access is privileged. Offline Python tools default
+to unassigned rows only. Pass `owner_sub` explicitly to `ingest_pdf` and
+`retrieve_documents` for an owned corpus. Keep database credentials private.
+
+#### Upgrade an existing versioned installation
+
+1. Verify backups and restore them to disposable databases first. Obtain the
+   designated owner's **Google account ID** from Settings after signing in
+   to a separate staging instance with the same Google client.
+2. Stop all old application instances and writers. Older builds lack ownership
+   filters and must never serve a database containing multiple accounts.
+3. From the project root run the dry run below, confirm counts, then apply.
+   Enter the verified numeric ID when prompted. Repeat separately for
+   `NEON_DATABASE_URL` only after checking the local upgrade.
+
+```powershell
+python -m scripts.assign_owner --database DATABASE_URL
+python -m scripts.assign_owner --database DATABASE_URL --apply
+```
+
+The transaction adds the owner column and index and assigns unowned documents.
+It refuses mixed owners and checks document, revision and chunk counts.
+Compare restored and migrated data before reopening traffic. Never grant legacy
+documents to the first user who signs in. New installations use `database/schema.sql`.
 
 ### Deployment settings and probes
 
@@ -365,11 +409,12 @@ Install the updated backend requirements before restarting. Process variables
 override the project-root `.env`. See `.env.example` for the defaults. Use a
 JSON list of exact origins for `CORS_ORIGINS`. For a deployment on Neon,
 put the Neon DSN in the host's `DATABASE_URL` secret. `NEON_DATABASE_URL`
-is only for the separate comparison tool.
+is for explicit maintenance operations such as comparison and ownership migration.
 
 Keep the existing `/health` for frontend compatibility. Configure the host's
 process check at `/health/live` and traffic readiness at `/health/ready`.
-Readiness checks the active document view and embeds a short string locally.
+Readiness checks for a configured client ID, the ownership column and the active
+document view, then embeds a short string locally. It does not test Google sign-in.
 It returns 503 on failure and never contacts Groq. Allow time for model loading
 at startup. Set the probe timeout above the database connection timeout.
 
@@ -479,7 +524,11 @@ docker compose -p rag-smoke -f compose.staging.yaml up --build -d --wait --wait-
 Get-Content -Raw scripts/smoke_staging.py | docker compose -p rag-smoke -f compose.staging.yaml exec -T api python -
 ```
 
-The smoke test requires an empty database. It checks health, empty retrieval,
+The smoke test requires an empty database. It checks health and anonymous
+rejection over HTTP. A separate in-process test client uses an ephemeral
+signing key for authenticated requests. The running API never accepts that
+key. Configure a real Google client ID to test browser sign-in separately.
+The test checks empty retrieval,
 duplicate uploads, version history and stale updates. It sends a synthetic
 question and passage to Groq and checks the answer against version 2, page 1.
 To try the UI, build it with `VITE_API_BASE_URL=http://127.0.0.1:18080` and
@@ -711,10 +760,10 @@ the targeted suite in the same environment.
 ```bash
 python -m pip install -r requirements-test.txt
 python -m pip check
-python -m pytest -v tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py tests/test_backend.py
+python -m pytest -v tests/test_auth.py tests/test_api.py tests/test_embedding_backend.py tests/test_chunker.py tests/test_citation_validation.py tests/test_backend.py
 ```
 
-The suite runs 43 tests. The ONNX-only profile skips the real PyTorch
+The suite runs 50 tests. The ONNX-only profile skips the real PyTorch
 fallback check. Coverage includes the following.
 
 - API responses, upload checks and query handling.

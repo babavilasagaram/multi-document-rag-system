@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+from app.api.auth import Owner
 from app.config import settings
 from app.observability import timed, event
 
@@ -16,7 +17,7 @@ router = APIRouter(tags=["Query"])
 
 
 @router.post("/query", response_model=QueryResponse)
-def query_documents(request: QueryRequest):
+def query_documents(request: QueryRequest, owner: Owner):
 
     question = request.question.strip()
 
@@ -28,7 +29,7 @@ def query_documents(request: QueryRequest):
 
     # 1. Retrieve relevant document chunks.
     with timed("retrieval"):
-        retrieved_chunks = retrieve_documents(question, top_k=settings.retrieval_top_k)
+        retrieved_chunks = retrieve_documents(question, top_k=settings.retrieval_top_k, owner_sub=owner)
 
     # 2. Generate an answer using the existing RAG generator.
     cited = []

@@ -10,6 +10,18 @@ import type {
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 
+let session: { token: string; end: () => void } | undefined
+
+export function setSession(value?: typeof session) {
+  session = value
+}
+
+export const getSignInConfig = () => request<{ client_id: string }>('/auth/config')
+export const verifyAccount = (token: string) =>
+  request<{ sub: string; email: string | null; expires: number }>('/auth/me', {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -37,7 +49,11 @@ function safeMessage(payload: unknown, fallback: string) {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, init)
+    const active = session
+    const headers = new Headers(init?.headers)
+    if (active) headers.set('Authorization', `Bearer ${active.token}`)
+    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, redirect: 'error' })
+    if (response.status === 401 && active && active === session) active.end()
   } catch {
     throw new ApiError('The RAG backend is unavailable. Check that the API is running and try again.')
   }
@@ -88,6 +104,8 @@ export function uploadDocument(
       ? `/documents/${target.document_id}/versions?expected_version=${target.version}`
       : '/documents/upload'
     xhr.open('POST', `${API_BASE_URL}${path}`)
+    const active = session
+    if (active) xhr.setRequestHeader('Authorization', `Bearer ${active.token}`)
     xhr.responseType = 'json'
     xhr.upload.addEventListener('progress', (event) => {
       if (!event.lengthComputable) return
@@ -98,6 +116,7 @@ export function uploadDocument(
       })
     })
     xhr.addEventListener('load', () => {
+      if (xhr.status === 401 && active && active === session) active.end()
       const payload = xhr.response
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve((payload || {}) as UploadResponse)

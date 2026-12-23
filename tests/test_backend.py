@@ -21,6 +21,7 @@ from app.ingestion import pipeline
 
 
 client = TestClient(main.app)
+pytestmark = pytest.mark.usefixtures("authenticated_client")
 secret = "PRIVATE-SENTINEL"
 
 
@@ -60,7 +61,7 @@ def test_health_and_probes():
         db.side_effect = psycopg.OperationalError(secret)
         res = client.get("/health/ready")
         assert res.status_code == 503 and secret not in res.text
-        assert res.json()["checks"] == {"database": "failed", "embedding": "ok"}
+        assert res.json()["checks"] == {"database": "failed", "embedding": "ok", "authentication": "ok"}
         db.side_effect = None
         model.side_effect = RuntimeError(secret)
         res = client.get("/health/ready")
@@ -107,7 +108,7 @@ def test_log_privacy_and_request_ids(capsys):
         query, "retrieve_documents", return_value=[]
     ) as retrieve, patch.object(query, "generate_answer", return_value=secret):
         first = client.post("/query?private=" + secret, json={"question": secret})
-        retrieve.assert_called_with(secret, top_k=settings.retrieval_top_k)
+        retrieve.assert_called_with(secret, top_k=settings.retrieval_top_k, owner_sub="123")
         retrieve.side_effect = RuntimeError(secret)
         second = client.post("/query", json={"question": secret})
     assert first.status_code == 200 and second.status_code == 500

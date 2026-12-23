@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from app.api import auth
 from app.api.routes import documents, query
 from app.config import settings
 from app.database.connection import get_connection
@@ -68,6 +69,7 @@ async def track_request(request: Request, call_next):
             )
             response = error_response(status, code, detail)
         response.headers["X-Request-ID"] = request_id.get()
+        response.headers["Cache-Control"] = "no-store"
         route = getattr(request.scope.get("route"), "path", "unmatched")
         level = logging.ERROR if response.status_code >= 500 else (
             logging.WARNING if response.status_code >= 400 else logging.INFO
@@ -97,9 +99,10 @@ async def live():
 
 @app.get("/health/ready")
 def ready():
-    checks = {}
+    checks = {"authentication": "ok" if settings.google_client_id else "failed"}
     try:
         with get_connection() as conn:
+            conn.execute("SELECT owner_sub FROM documents LIMIT 0")
             conn.execute("SELECT id, version, embedding FROM active_document_chunks LIMIT 0")
         checks["database"] = "ok"
     except Exception as exc:
@@ -116,5 +119,6 @@ def ready():
                          "backend": embedder.backend}, status_code=200 if ok else 503)
 
 
+app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(query.router)
