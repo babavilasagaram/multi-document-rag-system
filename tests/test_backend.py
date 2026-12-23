@@ -70,7 +70,8 @@ def test_health_and_probes():
 
 def test_timeouts_and_retries():
     assert generator.llm.request_timeout == settings.llm_timeout_seconds
-    assert generator.llm.max_retries == settings.llm_max_retries
+    assert generator.llm.max_retries == 0
+    assert generator.llm.max_tokens == settings.llm_max_output_tokens
     with patch.object(connection.psycopg, "connect") as connect:
         conn = connection.get_connection()
         assert connect.call_args.kwargs["connect_timeout"] == settings.db_connect_timeout_seconds

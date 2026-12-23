@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(0, ge=0, le=2)
     llm_timeout_seconds: float = Field(30, gt=0, le=300)
     llm_max_retries: int = Field(1, ge=0, le=3)
+    llm_max_output_tokens: int = Field(2048, ge=64, le=8192)
+    llm_daily_tokens: int = Field(1_000_000, ge=0)
+    llm_user_daily_tokens: int = Field(100_000, ge=0)
+    metrics_token: SecretStr | None = None
     db_connect_timeout_seconds: int = Field(5, ge=2, le=60)
     db_statement_timeout_ms: int = Field(30000, gt=0, le=600000)
     max_upload_size_mb: int = Field(20, gt=0)

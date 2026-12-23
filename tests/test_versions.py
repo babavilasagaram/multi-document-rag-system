@@ -1,6 +1,6 @@
 """Integration checks for a disposable pgvector database with database/schema.sql applied."""
 import os
-from time import perf_counter
+from time import perf_counter, sleep
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -35,6 +35,79 @@ def pdf(text):
     with pymupdf.open() as doc:
         doc.new_page().insert_text((72, 72), text)
         return doc.tobytes()
+
+
+def test_atomic_token_budget(version_db, monkeypatch):
+    from app.config import settings
+    from app.database import budget
+
+    before = budget.daily_totals()
+    monkeypatch.setattr(settings, "llm_daily_tokens", before["charged_tokens"] + 500)
+    monkeypatch.setattr(settings, "llm_user_daily_tokens", 200)
+    owner = uuid4().hex
+
+    def admit(account):
+        try:
+            return budget.reserve(account, 100)
+        except budget.BudgetExceeded as exc:
+            assert 0 < exc.retry <= 86400
+            return None
+
+    with ThreadPoolExecutor(8) as workers:
+        accepted = [day for day in workers.map(admit, [owner] * 12) if day]
+        assert len(accepted) == 2
+        assert budget.daily_totals()["charged_tokens"] == before["charged_tokens"] + 200
+        others = list(workers.map(admit, [uuid4().hex for _ in range(12)]))
+        assert sum(bool(day) for day in others) == 3
+    assert budget.daily_totals()["charged_tokens"] == before["charged_tokens"] + 500
+    assert not budget.settle(owner, accepted[0], 100, None)
+    assert not budget.settle(owner, accepted[0], 100, {"total_tokens": -1})
+    assert budget.settle(owner, accepted[0], 100,
+                         {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40})
+    after = budget.daily_totals()
+    assert after["charged_tokens"] - before["charged_tokens"] == 440
+    assert after["input_tokens"] - before["input_tokens"] == 25
+    assert after["output_tokens"] - before["output_tokens"] == 15
+    assert after["attempts"] - before["attempts"] == 5
+    assert after["reported"] - before["reported"] == 1
+    assert version_db.execute("SELECT charged FROM generation_usage WHERE account=%s",
+                              (owner,)).fetchone() == (140,)
+
+
+def test_budget_rejection_before_provider(version_db, signed_token, monkeypatch):
+    from unittest.mock import Mock
+    from app.api.main import app
+    from app.api.routes import query
+    from app.config import settings
+    from app.generation import generator
+    from app.database import budget
+
+    client = TestClient(app, headers=signed_token(uuid4().hex))
+    before = budget.daily_totals()
+    fake = Mock()
+    monkeypatch.setattr(generator, "llm", fake)
+    monkeypatch.setattr(settings, "llm_user_daily_tokens", 0)
+    assert client.post("/query", json={"question": "empty library"}).status_code == 200
+    monkeypatch.setattr(query, "retrieve_documents", lambda *a, **kw: [
+        {"text": "example", "similarity": 1, "metadata": {"source": "test", "page": 1}}])
+    res = client.post("/query", json={"question": "example"})
+    assert res.status_code == 429 and res.json()["code"] == "daily_budget_exceeded"
+    assert 0 < int(res.headers["Retry-After"]) <= 86400
+    fake.invoke.assert_not_called()
+    assert budget.daily_totals() == before
+
+
+def test_utc_budget_rollover(version_db, monkeypatch):
+    from app.database import budget
+    from app.config import settings
+
+    owner = uuid4().hex
+    version_db.execute("""INSERT INTO generation_usage (usage_day, account, charged)
+                          VALUES ((now() AT TIME ZONE 'UTC')::date - 1, %s, 100)""", (owner,))
+    monkeypatch.setattr(settings, "llm_user_daily_tokens", 100)
+    budget.reserve(owner, 100)
+    assert version_db.execute("SELECT count(*) FROM generation_usage WHERE account=%s",
+                              (owner,)).fetchone() == (2,)
 
 
 def test_rate_windows(version_db, signed_token, monkeypatch):
@@ -136,7 +209,7 @@ def test_mixed_load(version_db, signed_token, monkeypatch):
     from app.api.main import app
     from app.api.routes import query
 
-    def answer(question, chunks, cited_sources):
+    def answer(question, chunks, cited_sources, owner_sub):
         cited_sources.append(chunks[0]["metadata"])
         return "Offline test"
 
@@ -169,6 +242,77 @@ def test_mixed_load(version_db, signed_token, monkeypatch):
               f"p50={durations[79]:.3f}s p95={durations[151]:.3f}s")
 
 
+@pytest.mark.skipif(not os.getenv("RAG_SOAK_SECONDS"), reason="Opt-in sustained load test")
+def test_sustained_load(version_db, signed_token, monkeypatch):
+    """Each worker owns a distinct synthetic document. Never contact Groq."""
+    import psutil
+    from langchain_core.messages import AIMessage
+    from app.api.main import app
+    from app.config import settings
+    from app.database import budget
+    from app.generation import generator
+
+    seconds = int(os.environ["RAG_SOAK_SECONDS"])
+    assert 1 <= seconds <= 3600
+    # Test capacity independently of normal per-minute throttling.
+    for key in ("queries_per_minute", "reads_per_minute"):
+        monkeypatch.setattr(settings, key, 10000)
+    for key in ("llm_daily_tokens", "llm_user_daily_tokens"):
+        monkeypatch.setattr(settings, key, 100_000_000)
+    monkeypatch.setattr(settings, "similarity_threshold", -1)
+    monkeypatch.setattr(generator, "llm", RunnableLambda(lambda _: AIMessage(
+        content="Synthetic response [1].",
+        usage_metadata={"input_tokens": 80, "output_tokens": 20, "total_tokens": 100})))
+    process = psutil.Process()
+    identities = [signed_token(uuid4().hex) for _ in range(8)]
+    base = budget.daily_totals()
+    with TestClient(app) as client:
+        for i, headers in enumerate(identities):
+            result = client.post("/documents/upload", headers=headers,
+                                 files={"file": (f"plan-{i}.pdf", pdf(f"Project {i} timeline"))})
+            assert result.status_code == 200
+
+        def worker(i):
+            samples = []
+            headers = identities[i]
+            while perf_counter() < deadline:
+                started = perf_counter()
+                if len(samples) % 2 == 0:
+                    res = client.post("/query", headers=headers, json={"question": "Project timeline?"})
+                    field = "sources"
+                else:
+                    res = client.get("/documents", headers=headers)
+                    field = "documents"
+                assert res.status_code == 200
+                assert [r["filename"] for r in res.json()[field]] == [f"plan-{i}.pdf"]
+                samples.append(perf_counter() - started)
+                sleep(.15)
+            return samples
+
+        start = perf_counter()
+        deadline = start + seconds
+        memory = []
+        with ThreadPoolExecutor(len(identities)) as pool:
+            tasks = [pool.submit(worker, i) for i in range(len(identities))]
+            while not all(t.done() for t in tasks):
+                memory.append(process.memory_info().rss / 1024**2)
+                if any(t.done() and t.exception() for t in tasks):
+                    deadline = 0
+                sleep(1)
+            batches = [t.result() for t in tasks]
+    elapsed = perf_counter() - start
+    samples = sorted(x for batch in batches for x in batch)
+    total = len(samples)
+    calls = sum((len(batch) + 1) // 2 for batch in batches)
+    usage = budget.daily_totals()
+    assert usage["charged_tokens"] - base["charged_tokens"] == calls * 100
+    assert usage["reported"] - base["reported"] == calls
+    print(f"SOAK {elapsed:.1f}s workers=8 requests={total} queries={calls} rps={total/elapsed:.2f} "
+          f"p50={samples[total//2]:.3f}s p95={samples[int(.95*total)]:.3f}s "
+          f"p99={samples[int(.99*total)]:.3f}s RSS MiB start/peak/end="
+          f"{memory[0]:.1f}/{max(memory):.1f}/{memory[-1]:.1f}")
+
+
 def test_account_isolation(version_db, signed_token, monkeypatch):
     from app.api.main import app
     from app.api.routes import query
@@ -199,7 +343,7 @@ def test_account_isolation(version_db, signed_token, monkeypatch):
     assert a.get("/documents").json()["total"] == 2
     observed = []
 
-    def capture(question, chunks, cited_sources):
+    def capture(question, chunks, cited_sources, owner_sub):
         observed.extend(chunks)
         cited_sources.extend(c["metadata"] for c in chunks)
         return "Test answer"
