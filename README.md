@@ -489,7 +489,49 @@ in-flight requests and RSS are per worker and reset at restart. Daily budget
 gauges read the shared ledger. Avoid summing those gauges across replicas.
 
 The API logs budget warnings and denials, unconfirmed usage and settlement
-failures. For historical charts and alert evaluation, configure a separate
+failures.
+
+#### Grafana Cloud history and email
+
+For a single API worker on Render, use [Grafana Cloud's HTTP metrics
+endpoint](https://grafana.com/blog/how-to-use-http-apis-to-send-metrics-and-logs-to-grafana-cloud/).
+This is independent of the protected scrape endpoint. While the process runs,
+a background task sends aggregates approximately once a minute, including
+one read of the global UTC budget. No database migration is needed.
+
+1. Create a stack-scoped access policy with only `metrics:write`. In Render,
+   set `GRAFANA_METRICS_URL` to the Prometheus remote write URL ending in
+   `/api/prom/push`, `GRAFANA_METRICS_USER` to the numeric metrics instance ID
+   and `GRAFANA_METRICS_TOKEN` to the policy token. Set `GRAFANA_PUSH_ENABLED=1`
+   in the service environment and redeploy. The app derives the Grafana
+   Influx write URL and ignores local dotenv files for this opt-in.
+2. For initial setup only, put `GRAFANA_URL` (stack HTTPS origin) and a short-lived
+   `GRAFANA_SERVICE_TOKEN` with dashboard and alert provisioning permissions
+   in the local ignored `.env`. Run
+   `python -m scripts.grafana --email you@example.org` from the project root.
+   The script creates missing resources under **RAG on Render** using
+   `grafanacloud-prom`. It leaves existing dashboards, rules and global
+   notification policies alone. Check for drift manually on subsequent runs.
+   Remove the setup token after verification.
+3. Open **API health** and **Groq usage**. Verify recent samples for
+   `rag_process_rss_bytes{job="rag-api"}` and `rag_budget_read_ok` equal to 1
+   for the budget check. Rate charts need two samples and query charts
+   require actual query traffic. Use the **RAG operations** contact point
+   test and verify delivery. Check the six rules under **Render API**.
+
+Email thresholds include 80% daily spend for two minutes, five estimated
+5xx responses in five minutes, query p95 above 15 seconds for five minutes,
+three estimated failed or unconfirmed attempts in ten minutes, failed budget
+reads for two minutes and RSS above 450 MiB for three minutes.
+Counters are sampled, so short bursts across restarts can be missed.
+Silence is treated as normal for sleeping instances. This cannot detect
+a complete outage or stopped exporter. Inspect Render logs for
+`metrics_push_misconfigured`, `metrics_push_failed` or `metrics_budget_unavailable`.
+To stop exporting, set `GRAFANA_PUSH_ENABLED=0` and redeploy.
+
+#### Alternative continuous scraping
+
+For continuous availability checks, configure a separate
 Prometheus server with [the scrape configuration](monitoring/prometheus.yml),
 mount the token outside the repo and configure Alertmanager destinations.
 [Alert rules](monitoring/alerts.yml) cover scrape failures, API errors, slow

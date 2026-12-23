@@ -20,6 +20,7 @@ from app.ingestion.loader import InvalidPDF
 from app.observability import event, request_id, requests, inflight, latency
 
 app = FastAPI(
+    lifespan=monitoring.lifespan,
     title="Multi-Document RAG API",
     description="API for querying and managing documents using RAG.",
     version="1.0.0"
@@ -80,6 +81,8 @@ async def track_request(request: Request, call_next):
         route = getattr(request.scope.get("route"), "path", "unmatched")
         elapsed = perf_counter() - start
         requests.labels(route, str(response.status_code)).inc()
+        if response.status_code >= 500:
+            monitoring.server_errors.inc()
         latency.labels(route).observe(elapsed)
         level = logging.ERROR if response.status_code >= 500 else (
             logging.WARNING if response.status_code >= 400 else logging.INFO
