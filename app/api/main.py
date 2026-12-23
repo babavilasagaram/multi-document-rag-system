@@ -83,7 +83,7 @@ async def track_request(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
-    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Request-ID"],
+    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Request-ID", "Retry-After"],
 )
 
 
@@ -103,6 +103,7 @@ def ready():
     try:
         with get_connection() as conn:
             conn.execute("SELECT owner_sub FROM documents LIMIT 0")
+            conn.execute("SELECT owner_sub, operation, window_start, hits FROM api_rate_limits LIMIT 0")
             conn.execute("SELECT id, version, embedding FROM active_document_chunks LIMIT 0")
         checks["database"] = "ok"
     except Exception as exc:

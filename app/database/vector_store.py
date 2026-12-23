@@ -3,6 +3,33 @@ import re
 from pathlib import Path
 
 from app.database.connection import get_connection
+from app.config import settings
+
+
+class QuotaExceeded(Exception):
+    def __init__(self, message, retry=None):
+        super().__init__(message)
+        self.retry = retry
+
+
+def check_quota(cursor, owner, new_document):
+    # The tentative new identity is already visible to this transaction.
+    # Serialize the count and insert so two uploads cannot take the last slot.
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))", (owner,))
+    if new_document:
+        cursor.execute("SELECT count(*) FROM documents WHERE owner_sub = %s", (owner,))
+        if cursor.fetchone()[0] > settings.max_documents_per_user:
+            raise QuotaExceeded("Document limit reached for this account.")
+    cursor.execute(
+        """SELECT count(*), greatest(1, ceil(extract(epoch FROM
+           (min(v.indexed_at) + interval '24 hours' - statement_timestamp()))))::int
+           FROM document_versions v JOIN documents d USING (document_id)
+           WHERE d.owner_sub = %s AND v.indexed_at > statement_timestamp() - interval '24 hours'""",
+        (owner,),
+    )
+    recent, retry = cursor.fetchone()
+    if recent >= settings.max_uploads_per_day:
+        raise QuotaExceeded("Upload limit reached for the last 24 hours.", retry)
 
 
 class DocumentNotFound(Exception):
@@ -112,6 +139,8 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
                 raise DocumentConflict("This PDF is already indexed under another document.")
             version = current + 1
 
+        if owner_sub is not None:
+            check_quota(cursor, owner_sub, bool(inserted))
         cursor.execute(
             """INSERT INTO document_versions (document_id, version, original_filename, content_hash)
                VALUES (%s, %s, %s, %s)""",

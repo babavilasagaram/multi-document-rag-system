@@ -1,5 +1,6 @@
 
 from pathlib import Path, PureWindowsPath
+from threading import Lock
 from uuid import uuid4
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
@@ -8,7 +9,7 @@ from app.api.auth import Owner
 from app.config import settings
 from app.observability import timed, event
 from app.database.connection import get_connection
-from app.database.vector_store import DocumentConflict, DocumentNotFound, find_duplicate
+from app.database.vector_store import DocumentConflict, DocumentNotFound, QuotaExceeded, find_duplicate
 from app.ingestion.pipeline import (
     ingest_pdf,
     calculate_file_hash,
@@ -22,6 +23,8 @@ from app.api.schemas.documents import (
 
 
 MAX_FILE_SIZE = settings.max_upload_size_mb * 1024 * 1024
+# PyMuPDF must not process PDFs concurrently in the same process.
+pdf_worker = Lock()
 
 router = APIRouter(
     prefix="/documents",
@@ -114,7 +117,7 @@ def process_upload(owner, file, document_id=None, expected_version=None):
                 if row[0] != expected_version:
                     raise DocumentConflict("This document changed. Refresh before uploading again.")
 
-        with timed("ingestion"):
+        with pdf_worker, timed("ingestion"):
             result = ingest_pdf(file_path, filename=filename, document_id=document_id,
                                 expected_version=expected_version, owner_sub=owner)
         event("document_processed", chunks=result["chunks"], status=result["status"])
@@ -128,6 +131,10 @@ def process_upload(owner, file, document_id=None, expected_version=None):
         raise HTTPException(status_code=404, detail="Document not found.")
     except DocumentConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except QuotaExceeded as exc:
+        if exc.retry:
+            raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry)})
+        raise HTTPException(403, str(exc))
 
     finally:
         # Always remove the temporary PDF after processing.

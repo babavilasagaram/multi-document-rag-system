@@ -5,20 +5,25 @@ from pathlib import Path
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 
+def cache_model():
+    """Allow the deployment build to cache pinned weights before serving requests."""
+    from huggingface_hub import hf_hub_download
+
+    return {name: hf_hub_download(MODEL, name, revision=REVISION)
+            for name in ("tokenizer.json", "sentence_bert_config.json", "onnx/model.onnx")}
+
+
 def direct_onnx(batch_size=4):
     import numpy as np
     import onnxruntime as ort
-    from huggingface_hub import hf_hub_download
     from tokenizers import Tokenizer
 
-    def cached(name):
-        return hf_hub_download(MODEL, name, revision=REVISION)
-
-    tokenizer = Tokenizer.from_file(cached("tokenizer.json"))
-    config = json.loads(Path(cached("sentence_bert_config.json")).read_text())
+    files = cache_model()
+    tokenizer = Tokenizer.from_file(files["tokenizer.json"])
+    config = json.loads(Path(files["sentence_bert_config.json"]).read_text())
     tokenizer.enable_truncation(max_length=config["max_seq_length"])
     tokenizer.enable_padding(pad_id=tokenizer.token_to_id("[PAD]"), pad_token="[PAD]")
-    session = ort.InferenceSession(cached("onnx/model.onnx"), providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(files["onnx/model.onnx"], providers=["CPUExecutionProvider"])
 
     def encode(texts):
         vectors = []
