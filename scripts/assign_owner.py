@@ -1,8 +1,33 @@
 """Offline upgrade for an existing versioned database. Defaults to rollback."""
 import argparse
+import hashlib
 import re
 
 import psycopg
+from psycopg import sql
+
+
+def original_data(conn):
+    """Stream all original fields in primary-key order without logging document data."""
+    result = {}
+    for table, order in (("documents", "document_id"),
+                         ("document_versions", "document_id, version"),
+                         ("document_chunks", "id")):
+        relation = sql.Identifier(table)
+        fields = conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(relation)).description
+        columns = sql.SQL(", ").join(
+            sql.Identifier(field.name) for field in fields
+            if not (table == "documents" and field.name == "owner_sub")
+        )
+        statement = sql.SQL("COPY (SELECT {} FROM {} ORDER BY {}) TO STDOUT (FORMAT BINARY)").format(
+            columns, relation, sql.SQL(order)
+        )
+        digest = hashlib.sha256()
+        with conn.cursor().copy(statement) as stream:
+            for block in stream:
+                digest.update(block)
+        result[table] = digest.digest()
+    return result
 
 
 def assign_owner(conn, subject, apply=False):
@@ -18,10 +43,13 @@ def assign_owner(conn, subject, apply=False):
         counts = """SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM document_versions),
                            (SELECT count(*) FROM document_chunks)"""
         before = conn.execute(counts).fetchone()
+        snapshot = original_data(conn)
         changed = conn.execute("UPDATE documents SET owner_sub = %s WHERE owner_sub IS NULL", (subject,)).rowcount
         owned = conn.execute("SELECT count(*) FROM documents WHERE owner_sub = %s", (subject,)).fetchone()[0]
         if owned != before[0] or before != conn.execute(counts).fetchone():
             raise RuntimeError("Ownership validation failed")
+        if original_data(conn) != snapshot:
+            raise RuntimeError("Original document, version or chunk data changed. Rolling back.")
     return before, changed
 
 

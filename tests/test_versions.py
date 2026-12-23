@@ -84,7 +84,7 @@ def test_owner_upgrade(version_db):
     db = version_db
     db.execute("CREATE TEMP TABLE documents (document_id bigint, content_hash text, current_version int)")
     db.execute("CREATE TEMP TABLE document_versions (document_id bigint, version int)")
-    db.execute("CREATE TEMP TABLE document_chunks (document_id bigint, version int, content text)")
+    db.execute("CREATE TEMP TABLE document_chunks (document_id bigint, version int, content text, id bigserial)")
     db.execute("INSERT INTO documents VALUES (7, 'hash', 2)")
     db.execute("INSERT INTO document_versions VALUES (7,1), (7,2)")
     db.execute("INSERT INTO document_chunks VALUES (7,1,'old'), (7,2,'current')")
@@ -98,6 +98,25 @@ def test_owner_upgrade(version_db):
         assign_owner(db, "456", True)
     assert db.execute("SELECT * FROM documents").fetchall() == [(7, "hash", 2, "123")]
     assert db.execute(snapshot).fetchall() == before
+
+
+def test_owner_upgrade_rolls_back_same_count_change(version_db):
+    from scripts.assign_owner import assign_owner
+
+    db = version_db
+    db.execute("CREATE TEMP TABLE documents (document_id bigint, content_hash text)")
+    db.execute("CREATE TEMP TABLE document_versions (document_id bigint, version int)")
+    db.execute("CREATE TEMP TABLE document_chunks (id bigint, content text)")
+    db.execute("INSERT INTO documents VALUES (7, 'original')")
+    db.execute("INSERT INTO document_chunks VALUES (1, 'unchanged')")
+    db.execute("""CREATE FUNCTION pg_temp.alter_chunk() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN UPDATE pg_temp.document_chunks SET content = 'changed'; RETURN NEW; END $$""")
+    db.execute("""CREATE TRIGGER simulate_side_effect AFTER UPDATE ON documents
+                  FOR EACH ROW EXECUTE FUNCTION pg_temp.alter_chunk()""")
+    with pytest.raises(RuntimeError, match="Rolling back"):
+        assign_owner(db, "123", True)
+    assert db.execute("SELECT * FROM documents").fetchall() == [(7, "original")]
+    assert db.execute("SELECT * FROM document_chunks").fetchall() == [(1, "unchanged")]
 
 
 def test_document_lifecycle(version_db, monkeypatch, signed_token):

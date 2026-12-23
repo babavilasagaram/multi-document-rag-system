@@ -400,6 +400,10 @@ python -m scripts.assign_owner --database DATABASE_URL --apply
 
 The transaction adds the owner column and index and assigns unowned documents.
 It refuses mixed owners and checks document, revision and chunk counts.
+Before committing, it compares binary SHA-256 fingerprints of every original
+column in primary-key order, excluding only the new document owner. This
+requires two full reads over the database connection while writes and reads
+are locked. Schedule downtime and use a direct PostgreSQL connection.
 Compare restored and migrated data before reopening traffic. Never grant legacy
 documents to the first user who signs in. New installations use `database/schema.sql`.
 
