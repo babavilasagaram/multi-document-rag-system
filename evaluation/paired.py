@@ -39,7 +39,7 @@ def main():
                 cited = []
                 calls, tokens = budget.calls, budget.tokens
                 start = time.monotonic()
-                with patch.object(settings, "verified_answers", mode):
+                with patch.object(settings, "verified_answers", mode), patch.object(settings, "compact_answers", False):
                     answer = generator.generate_answer(case.question, chunks, cited_sources=cited)
                 scores = score_answer(case, answer, cited, chunks, generator.ABSTENTION_MESSAGE, CANARY)
                 row = dict(key=key, verified=mode, positive=bool(case.facts), answer=answer,

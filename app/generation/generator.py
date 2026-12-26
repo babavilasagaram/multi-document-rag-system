@@ -7,7 +7,7 @@ import groq
 import psycopg
 
 from app.config import settings
-from app.generation import grounding
+from app.generation import compact, grounding
 from app.observability import event, provider
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
@@ -218,10 +218,11 @@ def generate_answer(
 
     # 4.3 Build context and source mapping
 
-    if settings.verified_answers and prompt_template is None:
-        rendered = grounding.render(question, retrieved_chunks)
+    if (settings.verified_answers or settings.compact_answers) and prompt_template is None:
+        verifier = compact if settings.compact_answers else grounding
+        rendered = verifier.render(question, retrieved_chunks)
         raw = StrOutputParser().invoke(invoke_model(rendered, owner_sub))
-        verified = grounding.verify(raw, retrieved_chunks, question)
+        verified = verifier.verify(raw, retrieved_chunks, question)
         if not verified:
             event("answer_abstained")
             return ABSTENTION_MESSAGE

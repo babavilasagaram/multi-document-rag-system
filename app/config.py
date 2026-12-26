@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     retrieval_rerank: bool = True
     retrieval_guard: bool = True
     verified_answers: bool = False
+    compact_answers: bool = False
     similarity_threshold: float = Field(0.40, ge=-1, le=1)
     llm_model: str = Field("openai/gpt-oss-120b", min_length=1)
     llm_temperature: float = Field(0, ge=0, le=2)
