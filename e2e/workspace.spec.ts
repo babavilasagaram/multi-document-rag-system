@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test'
 test('sign in, cancel, move, restore, close and reopen a private library', async ({ page }) => {
   let closed = false
   let trashed = false
+  let polls = 0
   const doc = { document_id: 7, filename: 'Orchard.pdf', version: 2, chunks: 3 }
   await page.route('https://accounts.google.com/gsi/client', route => route.fulfill({
     contentType: 'application/javascript',
@@ -30,6 +31,14 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
       return reply({ closed })
     }
     if (closed) return reply({ detail: 'Closed' }, 423)
+    if (path === '/documents/upload') {
+      expect(req.headers().prefer).toBe('respond-async')
+      return reply({ job_id: 'a'.repeat(32), state: 'queued' }, 202)
+    }
+    if (path === '/documents/jobs/' + 'a'.repeat(32)) {
+      if (++polls === 1) return reply({ state: 'processing' })
+      return reply({ state: 'complete', result: { ...doc, status: 'STORED', message: 'Indexing finished.' } })
+    }
     if (path === '/documents/7/trash' && req.method() === 'PUT') {
       expect(url.searchParams.get('expected_version')).toBe('2')
       trashed = url.searchParams.get('trashed') === 'true'
@@ -46,6 +55,10 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   await button('Test login').click()
   await button('Documents').click()
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'Orchard.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-test'),
+  })
+  await expect(page.getByText('Indexing finished.')).toBeVisible({ timeout: 10000 })
   const move = button('Move Orchard.pdf to Trash')
   page.once('dialog', dialog => dialog.dismiss())
   await move.click()

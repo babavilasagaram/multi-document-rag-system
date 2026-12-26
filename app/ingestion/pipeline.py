@@ -13,6 +13,8 @@ from app.database.vector_store import store_embeddings
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Keep the existing duplicate key stable across upgrades. Track parser provenance
+# on newly created chunks independently of the owner's document identity.
 EXTRACTION_VERSION = "v2"
 
 def calculate_file_hash(file_path):
@@ -53,11 +55,14 @@ def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=N
 
     # Load PDF.
     with timed("pdf_extraction"):
-        documents = extract_isolated(pdf_path, settings) if filename else load_pdf(str(pdf_path))
+        documents = extract_isolated(pdf_path, settings) if filename else load_pdf(
+            str(pdf_path), settings.max_pdf_pages, settings.max_pdf_chars,
+            structured=settings.structured_ingestion, max_ocr_pages=settings.max_ocr_pages)
 
     # Preserve the normalized source path.
     for document in documents:
         document["metadata"]["source"] = source
+        document["metadata"]["pipeline"] = "structured-v1" if settings.structured_ingestion else "v2"
 
     # Chunk documents.
     chunks = chunk_documents(documents)

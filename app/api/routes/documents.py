@@ -1,9 +1,12 @@
 
+from functools import partial
+import os
 from pathlib import Path, PureWindowsPath
 from threading import Lock
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile
+from app.api import ingestion_jobs
 
 from app.api.auth import Owner
 from app.config import settings
@@ -44,17 +47,22 @@ UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
     "/upload",
     response_model=DocumentUploadResponse,
 )
-def upload_document(owner: Owner, file: UploadFile = File(...)):
-    return process_upload(owner, file)
+def upload_document(owner: Owner, file: UploadFile = File(...), prefer: str = Header("")):
+    return process_upload(owner, file, background=prefer == "respond-async")
+
+
+@router.get("/jobs/{job_id}")
+def job_status(job_id: str, owner: Owner):
+    return ingestion_jobs.status(owner, job_id)
 
 
 @router.post("/{document_id}/versions", response_model=DocumentUploadResponse)
 def upload_version(owner: Owner, document_id: int, file: UploadFile = File(...),
-                   expected_version: int = Query(..., ge=1)):
-    return process_upload(owner, file, document_id, expected_version)
+                   expected_version: int = Query(..., ge=1), prefer: str = Header("")):
+    return process_upload(owner, file, document_id, expected_version, background=prefer == "respond-async")
 
 
-def process_upload(owner, file, document_id=None, expected_version=None):
+def process_upload(owner, file, document_id=None, expected_version=None, *, background=False):
     filename = PureWindowsPath(file.filename or "").name.strip()
 
     if Path(filename).suffix.lower() != ".pdf" or any(ord(ch) < 32 for ch in filename):
@@ -72,17 +80,19 @@ def process_upload(owner, file, document_id=None, expected_version=None):
     file.file.seek(0)
 
     file_path = None
+    handed_off = False
 
     try:
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
         stored_filename = f"{uuid4().hex}.pdf"
-        file_path = UPLOAD_DIR / stored_filename
+        candidate = UPLOAD_DIR / stored_filename
 
         total_size = 0
 
         # Save the uploaded PDF in chunks.
-        with file_path.open("wb") as destination:
+        with open(candidate, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as destination:
+            file_path = candidate
 
             while True:
                 chunk = file.file.read(1024 * 1024)
@@ -117,15 +127,12 @@ def process_upload(owner, file, document_id=None, expected_version=None):
                 if row[0] != expected_version:
                     raise DocumentConflict("This document changed. Refresh before uploading again.")
 
-        with pdf_worker, timed("ingestion"):
-            result = ingest_pdf(file_path, filename=filename, document_id=document_id,
-                                expected_version=expected_version, owner_sub=owner)
-        event("document_processed", chunks=result["chunks"], status=result["status"])
-        message = ("This document is already indexed." if result["status"] == "SKIPPED"
-                   else f"{filename} indexed as version {result['version']}.")
-        if result.get("restored_name"):
-            message = f"Filename restored to {filename}. Existing chunks were kept."
-        return DocumentUploadResponse(**result, message=message)
+        task = partial(_index, file_path, filename, document_id, expected_version, owner)
+        if background:
+            response = ingestion_jobs.submit(owner, task)
+            handed_off = True
+            return response
+        return task()
 
     except DocumentNotFound:
         raise HTTPException(status_code=404, detail="Document not found.")
@@ -138,8 +145,23 @@ def process_upload(owner, file, document_id=None, expected_version=None):
 
     finally:
         # Always remove the temporary PDF after processing.
-        if file_path is not None:
+        if file_path is not None and not handed_off:
             file_path.unlink(missing_ok=True)
+
+
+def _index(file_path, filename, document_id, expected_version, owner):
+    try:
+        with pdf_worker, timed("ingestion"):
+            result = ingest_pdf(file_path, filename=filename, document_id=document_id,
+                                expected_version=expected_version, owner_sub=owner)
+        event("document_processed", chunks=result["chunks"], status=result["status"])
+        message = ("This document is already indexed." if result["status"] == "SKIPPED"
+                   else f"{filename} indexed as version {result['version']}.")
+        if result.get("restored_name"):
+            message = f"Filename restored to {filename}. Existing chunks were kept."
+        return DocumentUploadResponse(**result, message=message)
+    finally:
+        file_path.unlink(missing_ok=True)
 
 
 # --------------------------------------------------

@@ -26,17 +26,20 @@ def database():
     return psycopg.connect(**info)
 
 
-def index(db, documents):
-    from app.embeddings.embedder import embed_documents
-    from app.ingestion.chunker import chunk_documents
-    from app.ingestion.loader import load_pdf
-
+def temporary_tables(db):
     # Shadow both production relations in one session. Never query existing document data.
     db.execute("SET LOCAL search_path = pg_temp, public")
     db.execute("CREATE TEMP TABLE documents (document_id int PRIMARY KEY, owner_sub text, content_hash text)")
     db.execute("""CREATE TEMP TABLE active_document_chunks (
         id int PRIMARY KEY, content text, metadata jsonb, original_filename text,
         document_id int, version int, embedding vector(384))""")
+
+
+def index(db, documents):
+    from app.ingestion.chunker import chunk_documents
+    from app.ingestion.loader import load_pdf
+
+    temporary_tables(db)
     chunks = []
     with TemporaryDirectory() as tmp:
         for i, (name, pages) in enumerate(documents.items(), 1):
@@ -53,6 +56,11 @@ def index(db, documents):
             for chunk in extracted:
                 chunk["metadata"]["document_id"] = i
                 chunks.append(chunk)
+    return insert_chunks(db, chunks)
+
+
+def insert_chunks(db, chunks):
+    from app.embeddings.embedder import embed_documents
     with db.cursor() as cursor:
         cursor.executemany("INSERT INTO pg_temp.active_document_chunks VALUES "
                            "(%s,%s,%s::jsonb,%s,%s,1,%s::vector)", [

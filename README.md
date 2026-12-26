@@ -67,8 +67,8 @@ The ingestion pipeline:
 
 1. Loads PDF documents using PyMuPDF.
 2. Extracts text page by page while preserving source and page metadata.
-3. Detects wide pages and extracts their left and right halves separately.
-4. Splits extracted text into smaller chunks.
+3. Recognizes image-based English pages, ruled tables and two-column text.
+4. Splits text at headings and topic changes before applying size limits.
 5. Generates 384-dimensional embeddings.
 6. Stores document information, chunks and embeddings in PostgreSQL.
 
@@ -78,7 +78,7 @@ The ingestion pipeline:
 | -------------------- | ------------------------------ |
 | Chunk size           | 800 characters                 |
 | Chunk overlap        | 150 characters                 |
-| Chunking method      | RecursiveCharacterTextSplitter |
+| Chunking method      | Heading and semantic boundaries with recursive fallback |
 | Embedding model      | all-MiniLM-L6-v2               |
 | Embedding dimensions | 384                            |
 
@@ -144,7 +144,7 @@ enabling document replacement for untrusted users.
 
 **Current extraction version:** `v2`
 
-The current PDF extraction approach uses PyMuPDF. Wide pages are split into left and right extraction regions to improve reading order in two-page spreads.
+The [Phase 4 ingestion benchmark](evaluation/INGESTION.md) covers layout handling, OCR, chunking, upload timing, deployment and rollback. Existing document versions remain untouched.
 
 ---
 
@@ -341,6 +341,7 @@ PyTorch for glibc 2.28 or newer, avoiding the CUDA dependencies.
 ```bash
 python -m pip install -r requirements.txt
 python -m pip check
+python -m app.ingestion.ocr_data
 ```
 
 For a smaller deployment without PyTorch, use a separate fresh environment,
@@ -444,7 +445,7 @@ in the API service's secret settings. Set `VITE_API_BASE_URL` to the HTTPS
 API origin before building the frontend. Never put credentials in Vite variables.
 
 For a native Python service with the CPU fallback, build with
-`python -m pip install -r requirements.txt && python -m pip check && python -c "from app.embeddings.onnx_backend import cache_model; cache_model()"`.
+`python -m pip install -r requirements.txt && python -m pip check && python -m app.ingestion.ocr_data && python -c "from app.embeddings.onnx_backend import cache_model; cache_model()"`.
 Use a writable `HF_HOME` inside the build output so weights persist at runtime.
 Start one worker with `python -m uvicorn app.api.main:app --host 0.0.0.0 --port "$PORT" --no-access-log`.
 Verify readiness and a protected request before promoting a frontend release.
@@ -965,7 +966,7 @@ equivalence, not answer quality.
 
 ## 14. Current Limitations
 
-- Scanned PDFs are not supported through OCR.
+- OCR targets clear English scans. It may miss handwriting, other languages and mixed pages with substantial selectable text.
 - Complex PDF layouts, tables, charts and diagrams may not be extracted accurately.
 - Wide-page extraction improves reading order for tested two-page spreads but is not a universal layout parser.
 - Citation validation does not establish semantic entailment between claims and cited passages.

@@ -413,6 +413,103 @@ def test_reversible_workspace(version_db, signed_token, monkeypatch):
     assert alice.put("/auth/workspace", json={"closed": False}).status_code == 200
 
 
+def test_background_latency(version_db, signed_token, monkeypatch, tmp_path):
+    from app.api.main import app
+    from app.config import settings
+    from evaluation.ingestion import fixtures
+
+    # The staging directory fixture checks cleanup after each test.
+    path = tmp_path / "compare.pdf"
+    fixtures(path)
+    data = path.read_bytes()
+    path.unlink()
+    for structured in (False, True):
+        client = TestClient(app, headers=signed_token(uuid4().hex))
+        monkeypatch.setattr(settings, "structured_ingestion", structured)
+        headers = {"Prefer": "respond-async"} if structured else {}
+        start = perf_counter()
+        response = client.post("/documents/upload", headers=headers, files={"file": ("compare.pdf", data)})
+        accepted = perf_counter() - start
+        if structured:
+            assert response.status_code == 202
+            url = "/documents/jobs/" + response.json()["job_id"]
+            for _ in range(90):
+                job = client.get(url).json()
+                if job["state"] in ("complete", "failed"):
+                    break
+                sleep(.75)
+            assert job["state"] == "complete"
+            result = job["result"]
+        else:
+            assert response.status_code == 200
+            result = response.json()
+        assert result["status"] == "STORED"
+        print(f"structured={structured} accepted={accepted:.3f}s observed_complete={perf_counter()-start:.3f}s")
+
+
+def test_background_upload(version_db, signed_token, monkeypatch):
+    from threading import Event
+    from app.api.main import app
+    from app.api.routes import documents
+    from app.retrieval.quality import retrieve_documents
+
+    owner = uuid4().hex
+    client = TestClient(app, headers=signed_token(owner))
+    other = TestClient(app, headers=signed_token(uuid4().hex))
+    ready, resume = Event(), Event()
+    original = documents.ingest_pdf
+
+    def paused(*args, **kwargs):
+        ready.set()
+        assert resume.wait(30)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(documents, "ingest_pdf", paused)
+    data = pdf("Orchard requires water")
+
+    def enqueue(content, path="/documents/upload"):
+        return client.post(path, headers={"Prefer": "respond-async"},
+                           files={"file": ("manual.pdf", content)})
+
+    def finish(path):
+        for _ in range(60):
+            job = client.get(path).json()
+            if job["state"] in ("complete", "failed"):
+                return job
+            sleep(.25)
+        pytest.fail("Job timed out")
+
+    start = perf_counter()
+    accepted = enqueue(data)
+    latency = perf_counter() - start
+    assert accepted.status_code == 202
+    path = "/documents/jobs/" + accepted.json()["job_id"]
+    try:
+        assert ready.wait(5)
+        assert other.get(path).status_code == 404
+        assert client.get(path).json() == {"state": "processing"}
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/documents").json()["total"] == 0
+        assert enqueue(data).status_code == 429
+    finally:
+        resume.set()
+    result = finish(path)["result"]
+    print("background accepted seconds", latency)
+    assert result["version"] == 1 and result["filename"] == "manual.pdf"
+    assert enqueue(data).json()["status"] == "SKIPPED"
+    assert other.get(path).status_code == 404
+    version = f"/documents/{result['document_id']}/versions?expected_version=1"
+    broken = enqueue(b"%PDF-invalid", version)
+    failed = finish("/documents/jobs/" + broken.json()["job_id"])
+    assert failed["state"] == "failed" and failed["code"] == 422
+    assert retrieve_documents("water", owner_sub=owner)[0]["metadata"]["version"] == 1
+    updated = enqueue(pdf("Orchard revised schedule"), version)
+    assert finish("/documents/jobs/" + updated.json()["job_id"])["result"]["version"] == 2
+    assert enqueue(data, version).status_code == 409
+    assert client.get(version.split("?")[0]).json()[1]["version"] == 1
+    assert not list(documents.UPLOAD_DIR.iterdir())
+
+
 def test_pdf_resource_limits(version_db, signed_token, monkeypatch):
     from app.api.main import app
     from app.config import settings
