@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     db_statement_timeout_ms: int = Field(30000, gt=0, le=600000)
     max_upload_size_mb: int = Field(20, gt=0)
     max_pdf_pages: int = Field(500, gt=0)
+    max_ocr_pages: int = Field(12, ge=0, le=100)
+    structured_ingestion: bool = True
     max_pdf_chars: int = Field(1_000_000, gt=0)
     max_pdf_chunks: int = Field(1500, gt=0)
     pdf_timeout_seconds: int = Field(45, ge=1, le=300)

@@ -103,6 +103,23 @@ export function getVersions(id: number) {
   return request<DocumentRecord[]>(`/documents/${id}/versions`)
 }
 
+async function waitForIndex(job: string, active: typeof session): Promise<UploadResponse> {
+  if (!/^[a-f0-9]{32}$/.test(job)) throw new ApiError('Invalid indexing job.')
+  const deadline = Date.now() + 10 * 60_000
+  let delay = 1000
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, delay))
+    if (active !== session) throw new ApiError('Session changed. Refresh your library after signing in.')
+    const status = await request<{
+      state: string; result?: UploadResponse; code?: number; detail?: string
+    }>(`/documents/jobs/${job}`, { cache: 'no-store', signal: AbortSignal.timeout(30_000) })
+    if (status.state === 'complete' && status.result) return status.result
+    if (status.state === 'failed') throw new ApiError(status.detail || 'Indexing failed.', status.code)
+    delay = Math.min(5000, delay + 1000)
+  }
+  throw new ApiError('Indexing may still be running. Refresh your library before retrying.')
+}
+
 export function uploadDocument(
   file: File,
   onProgress?: (progress: UploadProgress) => void,
@@ -117,6 +134,7 @@ export function uploadDocument(
       ? `/documents/${target.document_id}/versions?expected_version=${target.version}`
       : '/documents/upload'
     xhr.open('POST', `${API_BASE_URL}${path}`)
+    xhr.setRequestHeader('Prefer', 'respond-async')
     const active = session
     if (active) xhr.setRequestHeader('Authorization', `Bearer ${active.token}`)
     xhr.responseType = 'json'
@@ -131,6 +149,10 @@ export function uploadDocument(
     xhr.addEventListener('load', () => {
       if (xhr.status === 401 && active && active === session) active.end()
       const payload = xhr.response
+      if (xhr.status === 202) {
+        resolve(waitForIndex(payload?.job_id, active))
+        return
+      }
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve((payload || {}) as UploadResponse)
         return

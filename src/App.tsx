@@ -707,7 +707,7 @@ function DocumentsPage({
         <div className="upload-icon">{uploading ? <LoaderCircle size={25} className="spin" /> : <CloudUpload size={25} />}</div>
         <div>
           <h3>{uploading ? 'Indexing your document' : 'Drop a PDF to start indexing'}</h3>
-          <p>{uploading ? 'Keep this page open while your document is processed.' : 'PDF files are sent directly to your local RAG backend.'}</p>
+          <p>{uploading ? 'Keep this page open to see when indexing finishes.' : 'Upload a PDF with selectable text or a clear English scan.'}</p>
         </div>
         {uploading ? (
           <div className="upload-progress">
