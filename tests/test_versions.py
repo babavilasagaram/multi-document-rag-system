@@ -313,6 +313,25 @@ def test_sustained_load(version_db, signed_token, monkeypatch):
           f"{memory[0]:.1f}/{max(memory):.1f}/{memory[-1]:.1f}")
 
 
+def test_lexical_recall_outside_vector_pool(version_db, monkeypatch):
+    from app.database.vector_store import store_embeddings
+    from app.retrieval import quality, retriever
+
+    owner = uuid4().hex
+    vector = [1., 0.] + [0.] * 382
+    monkeypatch.setattr(retriever, "embed_query", lambda text: vector)
+    rows = [{"text": f"Other record {i}", "metadata": {"page": i}, "embedding": vector}
+            for i in range(1, 61)]
+    rows.append({"text": "AC867 confirmed", "metadata": {"page": 61},
+                 "embedding": [.99, .1] + [0.] * 382})
+    store_embeddings(rows, uuid4().hex, uuid4().hex * 2, filename="codes.pdf", owner_sub=owner)
+    assert all(c["metadata"]["page"] != 61 for c in quality.search("AC867", 6, owner, quality.Strategy()))
+    hits = quality.search("AC867", 6, owner, quality.Strategy(hybrid=True))
+    assert hits[0]["metadata"]["page"] == 61 and hits[0]["similarity"] < hits[1]["similarity"]
+    assert len({c["id"] for c in hits}) == 6
+    assert quality.search("AC867", 6, uuid4().hex, quality.Strategy(hybrid=True)) == []
+
+
 def test_account_isolation(version_db, signed_token, monkeypatch):
     from app.api.main import app
     from app.api.routes import query
@@ -354,10 +373,12 @@ def test_account_isolation(version_db, signed_token, monkeypatch):
     assert [s["filename"] for s in result.json()["sources"]] == ["bob.pdf"]
 
 
-def test_reversible_workspace(version_db, signed_token):
+def test_reversible_workspace(version_db, signed_token, monkeypatch):
     from pathlib import Path
     from app.api.main import app
-    from app.retrieval.retriever import retrieve_documents
+    from app.retrieval.quality import retrieve_documents
+    from app.config import settings
+    monkeypatch.setattr(settings, "retrieval_hybrid", True)
 
     owner = uuid4().hex
     alice = TestClient(app, headers=signed_token(owner))

@@ -1,10 +1,10 @@
 """Private opt-in page benchmark. Only reads an isolated, restored library."""
-import hashlib
 import json
 import os
 from contextlib import nullcontext
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
+from time import perf_counter
 from unittest.mock import patch
 
 from evaluation.benchmark import database
@@ -29,29 +29,41 @@ def evaluate(db):
     names = {i: known.get(h) for i, who, h in rows if who == owner}
     if not set(known.values()).issubset(names.values()):
         raise ValueError("Missing or changed source PDFs")
+    from evaluation.strategies import variants
+    from app.retrieval.quality import search, missing_evidence
+    strategies = variants()
+    timings = {mode: [] for mode in strategies}
+    negatives = {mode: 0 for mode in strategies}
+    blocked = {mode: [] for mode in strategies}
     results = []
     for q in questions:
         expected = set(q["expected_pages"])
-        if not expected:
-            continue
-        with patch.object(retriever, "get_connection", lambda: nullcontext(db)):
-            chunks = retriever.retrieve_documents(q["question"], top_k=60, owner_sub=owner)
-        unique = {}
-        for c in chunks:
-            key = hashlib.sha256(c["text"].encode()).digest()
-            unique.setdefault(key, c)
         result = {"id": q["id"]}
-        for mode, ranking in (("production", chunks), ("distinct_text", list(unique.values()))):
-            selected = ranking[:6]
+        for mode, strategy in strategies.items():
+            with patch.object(retriever, "get_connection", lambda: nullcontext(db)):
+                start = perf_counter()
+                selected = search(q["question"], 6, owner, strategy)
+            refused = (not selected or max(c["similarity"] for c in selected) < .4 or
+                       (strategy.guard and missing_evidence(q["question"], selected)))
+            timings[mode].append((perf_counter() - start) * 1000)
+            if not expected:
+                negatives[mode] += int(not refused)
+                continue
+            if refused:
+                blocked[mode].append(q["id"])
             pages = {c["metadata"]["page"] for c in selected
                      if names[c["metadata"]["document_id"]] == q["expected_source"]}
             result[mode] = len(pages & expected) / len(expected)
-        result["repeats"] = len(chunks[:6]) - len({c["text"] for c in chunks[:6]})
-        results.append(result)
+            result[mode + "_repeated"] = len(selected) - len({c["text"] for c in selected})
+        if expected:
+            results.append(result)
     return {"active_documents": len(names), "answerable": len(results),
             "mean_expected_page_recall": {mode: mean(r[mode] for r in results)
-                                          for mode in ("production", "distinct_text")},
-            "repeated_slots": sum(r["repeats"] for r in results), "cases": results}
+                                          for mode in strategies},
+            "median_ms": {mode: round(median(times), 2) for mode, times in timings.items()},
+            "negative_admitted": negatives, "answerable_blocked": blocked,
+            "repeated_slots": {mode: sum(r[mode + "_repeated"] for r in results) for mode in strategies},
+            "cases": results}
 
 
 if __name__ == "__main__":

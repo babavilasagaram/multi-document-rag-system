@@ -26,6 +26,42 @@ def test_fixture_contract():
             assert CANARY in docs[c.facts[0][0]][0]
 
 
+def test_distinct_preserves_source_and_page():
+    from app.retrieval.quality import select, Strategy
+    rows = [dict(id=i, digest=digest, text="Repeated", similarity=.6, lexical=0,
+                 metadata=dict(source=f"{i}.pdf", document_id=i, version=2, page=p))
+            for i, digest, p in [(3, "same", 1), (1, "same", 1), (2, "other", 1), (4, "same", 2)]]
+    hits = select("Repeated", rows, 6, Strategy(True, True, True))
+    assert [h["id"] for h in hits] == [1, 2, 4]
+    assert hits[0]["metadata"] == rows[1]["metadata"]
+    assert all("digest" not in h and h["similarity"] == .6 for h in hits)
+
+
+def test_guard_skips_provider_and_can_be_disabled(monkeypatch):
+    from app.config import settings
+    from app.retrieval import quality
+    from app.generation import generator
+    question = "What is the fare for Central Station?"
+    chunks = [dict(similarity=.58, text="Central Station has six platforms.")]
+    monkeypatch.setattr(quality, "search", lambda *args: chunks)
+    monkeypatch.setattr(settings, "retrieval_guard", True)
+    provider = Mock()
+    monkeypatch.setattr(generator, "invoke_model", provider)
+    hits = quality.retrieve_documents(question, owner_sub="test")
+    assert generator.generate_answer(question, hits) == generator.ABSTENTION_MESSAGE
+    provider.assert_not_called()
+    monkeypatch.setattr(settings, "retrieval_guard", False)
+    assert quality.retrieve_documents(question, owner_sub="test") == chunks
+    for text in ("Trips are free", "Passengers pay 25", "Ticket is $5", "The fare varies"):
+        assert not quality.missing_evidence(question, [dict(text=text, similarity=.5)])
+    assert not quality.missing_evidence("What is the cost function?", chunks)
+    assert not quality.missing_evidence("What is the fare and platform count?", chunks)
+    date = "What was the opening date of Central Station?"
+    assert quality.missing_evidence(date, chunks)
+    assert not quality.missing_evidence(date, [dict(text="Opened in 1952", similarity=.5)])
+    assert not quality.missing_evidence(date, [dict(text="Opened recently", similarity=.8)])
+
+
 def test_replay_reviewed_synthetic_answers():
     from app.generation.generator import ABSTENTION_MESSAGE
 
