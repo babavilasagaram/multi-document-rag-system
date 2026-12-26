@@ -1,5 +1,7 @@
 # Phase 2 evaluation
 
+See [Phase 5.1 compact answers](COMPACT.md) for the partial three-way comparison and checkpoint instructions.
+
 See [Phase 5 answer safety](ANSWERS.md) for the expanded benchmark, paired Groq results and rollout switch.
 
 The Phase 2 reference uses a single query, six candidates and a minimum best cosine similarity of 0.40. Run from the repository root with Python 3.11, the ONNX and test requirements, and a local disposable pgvector database named rag_versions_test. Set VERSION_TEST_DSN explicitly using user, password, host 127.0.0.1, port and dbname. The database must have the vector extension installed. The model cache needs the pinned MiniLM revision.

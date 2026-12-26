@@ -61,13 +61,17 @@ def normalize(text):
 NAME = re.compile(r"\b[A-Z][\w-]+(?: [A-Z][\w-]+)+\b")
 
 
+def subjects(question):
+    question = re.sub(r"^(?:Who|What|How|Does|Is|Compare|Explain|Describe|Give|List) ", "",
+                      normalize(question))
+    return NAME.findall(question)
+
+
 def covers_subjects(question, passages):
     """Require explicit multi-word names across the cited passages as a group."""
     evidence = [normalize(text).casefold() for text in passages]
-    question = re.sub(r"^(?:Who|What|How|Does|Is|Compare|Explain|Describe|Give|List) ", "",
-                      normalize(question))
     return all(any(re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", text)
-                   for text in evidence) for name in NAME.findall(question))
+                   for text in evidence) for name in subjects(question))
 
 
 def table_excerpt(question, passage, claim, quote):

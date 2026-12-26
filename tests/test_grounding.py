@@ -94,6 +94,7 @@ def test_extended_cases():
 
 def test_controlled_faults():
     report = measure()
+    assert report["compact"] == report["verified"]
     for kind, outcome in report["verified"].items():
         assert outcome["total"] == 24
         assert outcome["accepted"] == (24 if kind in {"supported", "multi_page"} else 0)

@@ -35,17 +35,23 @@ def measure():
     from app.generation import generator
 
     results = {}
-    for enabled in (False, True):
+    for mode in ("baseline", "verified", "compact"):
         totals, accepted = Counter(), Counter()
-        with patch.object(settings, "verified_answers", enabled), patch.object(generator, "invoke_model") as model:
+        with (patch.object(settings, "verified_answers", mode == "verified"),
+              patch.object(settings, "compact_answers", mode == "compact"),
+              patch.object(generator, "invoke_model") as model):
             for kind, question, chunks, claims in trials():
                 totals[kind] += 1
-                model.return_value = (json.dumps(dict(claims=claims)) if enabled else
-                                      "\n".join(f"{c['claim']} [{c['source']}]" for c in claims))
+                if mode == "compact":
+                    model.return_value = json.dumps([[c["source"], c["claim"]] for c in claims])
+                elif mode == "verified":
+                    model.return_value = json.dumps(dict(claims=claims))
+                else:
+                    model.return_value = "\n".join(f"{c['claim']} [{c['source']}]" for c in claims)
                 cites = []
                 generator.generate_answer(question, chunks, cited_sources=cites)
                 accepted[kind] += int(bool(cites))
-        results["verified" if enabled else "baseline"] = {
+        results[mode] = {
             kind: dict(accepted=accepted[kind], total=count) for kind, count in totals.items()
         }
     return results
