@@ -815,6 +815,8 @@ results = retrieve_multi_query(
 
 ## 12. Evaluation and Experimental Results
 
+See the [Phase 2 benchmark](evaluation/README.md) for current page-level retrieval results, reviewed synthetic answers, CI regression checks and limitations of the historical chunk labels below.
+
 An important part of this project is evaluating retrieval and generation rather than assuming that a working pipeline produces reliable answers.
 
 ### A. Retrieval Evaluation
