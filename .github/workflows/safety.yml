@@ -77,11 +77,13 @@ jobs:
       - name: Check API, isolation and load against disposable PostgreSQL
         run: |
           python -m app.ingestion.ocr_data
-          python -m pytest -q tests/test_{auth,api,embedding_backend,chunker,citation_validation,backend,versions,monitoring,grafana,evaluation,ingestion}.py
+          python -m pytest -q tests/test_{auth,api,embedding_backend,chunker,citation_validation,backend,versions,monitoring,grafana,evaluation,ingestion,grounding}.py
       - name: Compare structured ingestion to legacy PDFs
         run: python -m evaluation.ingestion
       - name: Check evidence quality on fictional PDFs without provider calls
-        run: python -m evaluation.benchmark --output .cache/ci-evaluation --gate --strategies
+        run: |
+          python -m evaluation.benchmark --output .cache/ci-evaluation --gate --strategies
+          python -m evaluation.extended
       - name: Stage API on loopback and smoke test
         run: |
           python -m uvicorn app.api.main:app --host 127.0.0.1 --port 8080 &

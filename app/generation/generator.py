@@ -7,6 +7,7 @@ import groq
 import psycopg
 
 from app.config import settings
+from app.generation import grounding
 from app.observability import event, provider
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
@@ -216,6 +217,16 @@ def generate_answer(
         return ABSTENTION_MESSAGE
 
     # 4.3 Build context and source mapping
+
+    if settings.verified_answers and prompt_template is None:
+        rendered = grounding.render(question, retrieved_chunks)
+        raw = StrOutputParser().invoke(invoke_model(rendered, owner_sub))
+        verified = grounding.verify(raw, retrieved_chunks, question)
+        if not verified:
+            event("answer_abstained")
+            return ABSTENTION_MESSAGE
+        sources = {str(i): c["metadata"] for i, c in enumerate(retrieved_chunks, 1)}
+        return validate_and_format_citations(verified, sources, cited_sources)
 
     context_parts = []
     sources = {}
