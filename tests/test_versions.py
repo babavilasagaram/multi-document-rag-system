@@ -354,6 +354,66 @@ def test_account_isolation(version_db, signed_token, monkeypatch):
     assert [s["filename"] for s in result.json()["sources"]] == ["bob.pdf"]
 
 
+def test_reversible_workspace(version_db, signed_token):
+    from pathlib import Path
+    from app.api.main import app
+    from app.retrieval.retriever import retrieve_documents
+
+    owner = uuid4().hex
+    alice = TestClient(app, headers=signed_token(owner))
+    bob = TestClient(app, headers=signed_token(uuid4().hex))
+    data = pdf("Orchards need water")
+    first = alice.post("/documents/upload", files={"file": ("first.pdf", data)}).json()
+    base = f"/documents/{first['document_id']}"
+    path = base + "/trash?expected_version=1&trashed=true"
+    assert bob.put(path).status_code == 404
+    assert alice.put(path.replace("version=1", "version=2")).status_code == 409
+    assert alice.put(path).status_code == 200
+    assert alice.get("/documents").json()["total"] == 0
+    assert alice.get(base + "/versions").status_code == 404
+    assert not retrieve_documents("water", owner_sub=owner)
+    assert alice.post("/documents/upload", files={"file": ("copy.pdf", data)}).status_code == 409
+    assert bob.get("/documents?trash=true").json()["total"] == 0
+    assert alice.get("/documents?trash=true").json()["total"] == 1
+    with pytest.raises(psycopg.errors.RaiseException):
+        version_db.execute(Path("database/rollback_workspace.sql").read_text())
+    version_db.execute("ROLLBACK")
+    assert alice.put("/auth/workspace", json={"closed": True}).status_code == 200
+    assert alice.get("/documents?trash=true").status_code == 423
+    assert alice.post("/query", json={"question": "water"}).status_code == 423
+    assert bob.get("/documents").status_code == 200
+    assert alice.put("/auth/workspace", json={"closed": False}).status_code == 200
+    assert alice.get("/documents").json()["total"] == 0
+    assert alice.put(path.replace("true", "false")).status_code == 200
+    assert alice.get(base + "/versions").json()[0]["filename"] == "first.pdf"
+    assert retrieve_documents("water", owner_sub=owner)[0]["metadata"]["document_id"] == first["document_id"]
+    assert alice.put("/auth/workspace", json={"closed": True}).status_code == 200
+    assert not retrieve_documents("water", owner_sub=owner)
+    assert alice.put("/auth/workspace", json={"closed": False}).status_code == 200
+
+
+def test_pdf_resource_limits(version_db, signed_token, monkeypatch):
+    from app.api.main import app
+    from app.config import settings
+    from app.ingestion import loader
+    client = TestClient(app, headers=signed_token(uuid4().hex))
+    with pymupdf.open() as doc:
+        for _ in range(2):
+            doc.new_page().insert_text((72, 72), "water")
+        files = {"file": ("bounded.pdf", doc.tobytes())}
+    for key in ("max_pdf_pages", "max_pdf_chars", "max_pdf_chunks"):
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, key, 1)
+            assert client.post("/documents/upload", files=files).status_code == 413
+    with monkeypatch.context() as patch:
+        def timeout(*args, **kwargs):
+            raise loader.subprocess.TimeoutExpired("parser", 1)
+        patch.setattr(loader.subprocess, "run", timeout)
+        assert client.post("/documents/upload", files=files).status_code == 413
+    assert client.get("/documents").json()["total"] == 0
+    assert client.post("/documents/upload", headers={"Content-Length": "999999999"}).status_code == 413
+
+
 def test_owner_upgrade(version_db):
     from scripts.assign_owner import assign_owner
 

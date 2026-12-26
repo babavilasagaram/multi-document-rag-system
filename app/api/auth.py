@@ -7,6 +7,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
 from app.api.limits import consume
+from app.database.connection import get_connection
+from pydantic import BaseModel, StrictBool
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 keys = jwt.PyJWKClient("https://www.googleapis.com/oauth2/v3/certs", timeout=5)
@@ -51,7 +53,7 @@ def authenticate(credentials: Annotated[HTTPAuthorizationCredentials | None, Dep
 
 @router.get("/me")
 def me(identity: Annotated[dict, Depends(authenticate)]):
-    return identity
+    return {**identity, "workspace_controls": True}
 
 
 def current_owner(request: Request, identity: Annotated[dict, Depends(authenticate)]) -> str:
@@ -63,3 +65,20 @@ def current_owner(request: Request, identity: Annotated[dict, Depends(authentica
 
 
 Owner = Annotated[str, Depends(current_owner)]
+
+
+class WorkspaceState(BaseModel):
+    closed: StrictBool
+
+
+@router.put("/workspace")
+def set_workspace(state: WorkspaceState, identity: Annotated[dict, Depends(authenticate)]):
+    owner = identity["sub"]
+    consume(owner, "read", allow_closed=True)
+    with get_connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))", (owner,))
+        if state.closed:
+            db.execute("INSERT INTO closed_workspaces(owner_sub) VALUES (%s) ON CONFLICT DO NOTHING", (owner,))
+        else:
+            db.execute("DELETE FROM closed_workspaces WHERE owner_sub = %s", (owner,))
+    return state

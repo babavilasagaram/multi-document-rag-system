@@ -18,7 +18,7 @@ export function setSession(value?: typeof session) {
 
 export const getSignInConfig = () => request<{ client_id: string }>('/auth/config')
 export const verifyAccount = (token: string) =>
-  request<{ sub: string; email: string | null; expires: number }>('/auth/me', {
+  request<{ sub: string; email: string | null; expires: number; workspace_controls?: boolean }>('/auth/me', {
     headers: { Authorization: `Bearer ${token}` },
   })
 
@@ -85,6 +85,19 @@ export async function getDocuments(): Promise<DocumentsResponse> {
     total: typeof data.total === 'number' ? data.total : data.documents.length,
   }
 }
+
+export const getTrash = () => request<DocumentsResponse>('/documents?trash=true')
+
+export const setTrashed = (record: DocumentRecord, trashed: boolean) =>
+  request<{ trashed: boolean }>(
+    `/documents/${record.document_id}/trash?expected_version=${record.version}&trashed=${trashed}`,
+    { method: 'PUT' },
+  )
+
+export const setWorkspaceClosed = (closed: boolean) =>
+  request<{ closed: boolean }>('/auth/workspace', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ closed }),
+  })
 
 export function getVersions(id: number) {
   return request<DocumentRecord[]>(`/documents/${id}/versions`)

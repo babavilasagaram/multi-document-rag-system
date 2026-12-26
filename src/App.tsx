@@ -44,7 +44,9 @@ import type {
 } from './api/types'
 import { Brand } from './components/Brand'
 import { SignIn } from './components/SignIn'
-import { setSession } from './api/client'
+import { ApiError, getTrash, setSession, setTrashed, setWorkspaceClosed, verifyAccount } from './api/client'
+
+type Account = Awaited<ReturnType<typeof verifyAccount>>
 
 type Page = 'overview' | 'research' | 'documents' | 'activity' | 'settings'
 type ViewMode = 'grid' | 'list'
@@ -73,7 +75,7 @@ const pageTitles: Record<Page, string> = {
 }
 
 function App() {
-  const [account, setAccount] = useState<{ sub: string; email: string | null; expires: number }>()
+  const [account, setAccount] = useState<Account>()
   const signOut = useCallback(() => {
     setSession()
     setAccount(undefined)
@@ -90,7 +92,10 @@ function App() {
   return <Workspace key={account.sub} account={account} signOut={signOut} />
 }
 
-function Workspace({ account, signOut }: { account: { sub: string; email: string | null }; signOut: () => void }) {
+function Workspace({ account, signOut }: { account: Account; signOut: () => void }) {
+  const [closed, setClosed] = useState(false)
+  const [changing, setChanging] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState('')
   const [page, setPage] = useState<Page>('overview')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [connection, setConnection] = useState<ConnectionState>('checking')
@@ -109,7 +114,12 @@ function Workspace({ account, signOut }: { account: { sub: string; email: string
         setDocuments(result.documents)
         setDocumentsError('')
       })
-      .catch((error) => setDocumentsError(getErrorMessage(error)))
+      .catch((error) => {
+        if (error instanceof ApiError && error.status === 423) {
+          setDocuments([])
+          setClosed(true)
+        } else setDocumentsError(getErrorMessage(error))
+      })
       .finally(() => setDocumentsLoading(false))
     await Promise.allSettled([healthResult, documentsResult])
   }, [])
@@ -117,6 +127,34 @@ function Workspace({ account, signOut }: { account: { sub: string; email: string
   useEffect(() => {
     void loadData()
   }, [loadData])
+
+  async function changeWorkspace(next: boolean) {
+    if (next && !window.confirm('Close this workspace? All documents and versions will be kept. Sign in with the same Google account to restore access.')) return
+    setChanging(true)
+    setWorkspaceError('')
+    try {
+      await setWorkspaceClosed(next)
+      setDocuments([])
+      setClosed(next)
+      setPage('overview')
+      if (!next) await loadData()
+    } catch (error) {
+      setWorkspaceError(getErrorMessage(error))
+    } finally {
+      setChanging(false)
+    }
+  }
+
+  if (closed) return <main className="signin">
+    <section>
+      <Brand />
+      <h1>Workspace closed</h1>
+      <p>Your library is hidden. Restoring access keeps items in Trash where they were.</p>
+      <button className="button primary" disabled={changing} onClick={() => void changeWorkspace(false)}>Restore workspace</button>
+      <button className="button secondary" onClick={signOut}>Sign out</button>
+      {workspaceError && <p role="alert">{workspaceError}</p>}
+    </section>
+  </main>
 
   function navigate(next: Page) {
     setPage(next)
@@ -156,6 +194,7 @@ function Workspace({ account, signOut }: { account: { sub: string; email: string
           {page === 'research' && <ResearchPage documents={documents} />}
           {page === 'documents' && (
             <DocumentsPage
+              controls={!!account.workspace_controls}
               documents={documents}
               loading={documentsLoading}
               error={documentsError}
@@ -165,7 +204,9 @@ function Workspace({ account, signOut }: { account: { sub: string; email: string
           {page === 'activity' && (
             <ActivityPage documents={documents} connection={connection} loading={documentsLoading} />
           )}
-          {page === 'settings' && <SettingsPage account={account} connection={connection} onRefresh={loadData} />}
+          {page === 'settings' && <SettingsPage account={account} connection={connection} onRefresh={loadData}
+            close={account.workspace_controls ? () => void changeWorkspace(true) : undefined}
+            changing={changing} error={workspaceError} />}
         </main>
       </div>
     </div>
@@ -547,17 +588,39 @@ function ThinkingState() {
 }
 
 function DocumentsPage({
+  controls,
   documents,
   loading,
   error,
   onRefresh,
 }: {
+  controls: boolean
   documents: DocumentRecord[]
   loading: boolean
   error: string
   onRefresh: () => void
 }) {
   const [search, setSearch] = useState('')
+  const [trash, setTrash] = useState<DocumentRecord[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [trashError, setTrashError] = useState('')
+
+  async function updateTrash(record?: DocumentRecord, move = false) {
+    if (record && move && !window.confirm(`Move “${record.filename}” and all versions to Trash? You can restore them later.`)) return
+    setBusy(true)
+    setTrashError('')
+    try {
+      if (record) {
+        await setTrashed(record, move)
+        onRefresh()
+      }
+      if (trash || !record) setTrash((await getTrash()).documents)
+    } catch (err) {
+      setTrashError(getErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
   const [view, setView] = useState<ViewMode>('grid')
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -603,6 +666,9 @@ function DocumentsPage({
           <span className="section-kicker">KNOWLEDGE LIBRARY</span>
           <h2>Build your source of truth.</h2>
           <p>Upload PDF documents, index their contents, and make every page searchable with AI.</p>
+          {controls && <button className="text-button mt-3" disabled={busy}
+            onClick={() => trash ? setTrash(null) : void updateTrash()}>{trash ? 'Hide Trash' : 'Show Trash'}</button>}
+          {trashError && <div role="alert" className="text-sm text-red-700">{trashError}</div>}
         </div>
         <div className="library-stat">
           <span>Indexed</span>
@@ -611,6 +677,15 @@ function DocumentsPage({
         </div>
       </section>
 
+      {trash && <section aria-label="Trash" className="mb-5 rounded-xl border border-slate-200 bg-white p-5">
+        <h3 className="font-semibold">Trash · {trash.length}</h3>
+        <p className="mt-1 text-sm text-slate-500">Hidden from search. Items stay here until restored and still count toward your quota.</p>
+        {trash.map(record => <div key={record.document_id} className="mt-3 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <span className="truncate text-sm">{record.filename} · v{record.version}</span>
+          <button className="button secondary small" disabled={busy || uploading}
+            onClick={() => void updateTrash(record)}>Restore</button>
+        </div>)}
+      </section>}
       <section
         className={`upload-zone ${dragging ? 'is-dragging' : ''} ${uploading ? 'is-uploading' : ''}`}
         onDragEnter={(event) => { event.preventDefault(); setDragging(true) }}
@@ -681,6 +756,8 @@ function DocumentsPage({
                 <div className="document-card-body">
                   <h3 title={document.filename}>{document.filename}</h3>
                   <p>Document #{document.document_id} · Version {document.version}</p>
+                  {controls && <button className="text-button mt-2" disabled={busy || uploading}
+                    aria-label={`Move ${document.filename} to Trash`} onClick={() => void updateTrash(document, true)}>Move to Trash</button>}
                 </div>
                 <div className="document-card-meta">
                   <span><Database size={14} /> {document.chunks.toLocaleString()} chunks</span>
@@ -800,7 +877,10 @@ function ActivityPage({
   )
 }
 
-function SettingsPage({ account, connection, onRefresh }: { account: { sub: string; email: string | null }; connection: ConnectionState; onRefresh: () => void }) {
+function SettingsPage({ account, connection, onRefresh, close, changing, error }: {
+  account: Account; connection: ConnectionState; onRefresh: () => void
+  close?: () => void; changing: boolean; error: string
+}) {
   return (
     <div className="page settings-page">
       <section className="page-intro">
@@ -842,6 +922,13 @@ function SettingsPage({ account, connection, onRefresh }: { account: { sub: stri
               <span className="local-label">Local only</span>
             </div>
           </section>
+          {close && <section className="settings-group">
+            <div className="setting-row">
+              <div><strong>Close workspace</strong><span>Hide your library and stop new queries and uploads. Your data stays recoverable. Your Google account is unaffected.</span></div>
+              <button className="button secondary small" disabled={changing} onClick={close}>Close workspace</button>
+            </div>
+            {error && <div role="alert">{error}</div>}
+          </section>}
           <div className="settings-callout">
             <CircleAlert size={18} />
             <div><strong>Backend configuration is external</strong><p>Authentication, API keys, and server settings are intentionally not exposed in this frontend.</p></div>

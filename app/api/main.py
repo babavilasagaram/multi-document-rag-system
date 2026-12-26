@@ -16,7 +16,8 @@ from app.api.routes import documents, query
 from app.config import settings
 from app.database.connection import get_connection
 from app.embeddings import embedder
-from app.ingestion.loader import InvalidPDF
+from app.ingestion.loader import InvalidPDF, PDFLimit
+from app.api.upload_limits import UploadLimits
 from app.observability import event, request_id, requests, inflight, latency
 
 app = FastAPI(
@@ -28,6 +29,7 @@ app = FastAPI(
 
 # Match subclasses before their parent exceptions. Never echo upstream details.
 ERRORS = (
+    (PDFLimit, 413, "pdf_limit", "PDF exceeds processing limits. Split it into smaller files."),
     (InvalidPDF, 422, "unreadable_pdf", "Provide a readable, unlocked PDF with extractable text."),
     (embedder.EmbeddingError, 503, "embedding_unavailable", "Embedding service unavailable."),
     (psycopg.errors.QueryCanceled, 504, "database_timeout", "Database operation timed out."),
@@ -95,6 +97,7 @@ async def track_request(request: Request, call_next):
         request_id.reset(token)
 
 
+app.add_middleware(UploadLimits)
 app.add_middleware(
     CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
     allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Request-ID", "Retry-After"],
@@ -116,7 +119,8 @@ def ready():
     checks = {"authentication": "ok" if settings.google_client_id else "failed"}
     try:
         with get_connection() as conn:
-            conn.execute("SELECT owner_sub FROM documents LIMIT 0")
+            conn.execute("SELECT owner_sub, trashed_at FROM documents LIMIT 0")
+            conn.execute("SELECT owner_sub FROM closed_workspaces LIMIT 0")
             conn.execute("SELECT owner_sub, operation, window_start, hits FROM api_rate_limits LIMIT 0")
             conn.execute("SELECT usage_day, account, charged, input_tokens, output_tokens, attempts, reported "
                          "FROM generation_usage LIMIT 0")

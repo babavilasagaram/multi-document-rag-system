@@ -47,7 +47,7 @@ def find_duplicate(cursor, content_hash, owner_sub):
         FROM documents d
         JOIN document_versions v ON (v.document_id, v.version) = (d.document_id, d.current_version)
         JOIN document_chunks c ON (c.document_id, c.version) = (d.document_id, d.current_version)
-        WHERE d.content_hash = %s AND d.owner_sub IS NOT DISTINCT FROM %s
+        WHERE d.content_hash = %s AND d.owner_sub IS NOT DISTINCT FROM %s AND d.trashed_at IS NULL
         GROUP BY d.document_id, d.current_version, v.original_filename
         ORDER BY d.document_id LIMIT 1
         """,
@@ -70,6 +70,15 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
         # Serialize equal-content uploads, including the first insert when
         # there is no document row to lock. Recheck after embedding.
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{owner_sub}:{content_hash}",))
+        if owner_sub is not None:
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))", (owner_sub,))
+            cursor.execute("SELECT 1 FROM closed_workspaces WHERE owner_sub = %s", (owner_sub,))
+            if cursor.fetchone():
+                raise DocumentConflict("Workspace closed during upload.")
+            cursor.execute("SELECT 1 FROM documents WHERE owner_sub = %s AND content_hash = %s "
+                           "AND trashed_at IS NOT NULL", (owner_sub, content_hash))
+            if cursor.fetchone():
+                raise DocumentConflict("This PDF is in Trash. Restore it first.")
         if upload and document_id is None:
             duplicate = find_duplicate(cursor, content_hash, owner_sub)
             if duplicate:
@@ -102,7 +111,7 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
             # another writer while this statement waits for its lock.
             cursor.execute(
                 """SELECT source, current_version, content_hash FROM documents
-                   WHERE document_id = %s AND owner_sub IS NOT DISTINCT FROM %s FOR UPDATE""",
+                   WHERE document_id = %s AND owner_sub IS NOT DISTINCT FROM %s AND trashed_at IS NULL FOR UPDATE""",
                 (document_id, owner_sub),
             )
             row = cursor.fetchone()

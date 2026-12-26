@@ -3,6 +3,7 @@
 -- Requires the pgvector extension.
 -- Also upgrades an existing installation. Stop old writers before running.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -97,6 +98,11 @@ ALTER TABLE document_chunks DROP CONSTRAINT IF EXISTS uq_document_chunk_index;
 DROP INDEX IF EXISTS uq_document_chunk_index;
 -- NULL is the private offline corpus. HTTP requests always require a Google subject.
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_sub TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS trashed_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS closed_workspaces (
+    owner_sub TEXT PRIMARY KEY,
+    closed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE INDEX IF NOT EXISTS documents_owner_hash_idx ON documents (owner_sub, content_hash);
 CREATE INDEX IF NOT EXISTS documents_hash_idx ON documents (content_hash);
 
@@ -114,6 +120,8 @@ SELECT c.id, c.content, c.metadata, c.embedding, c.document_id, c.chunk_index,
        c.version, v.original_filename
 FROM document_chunks c
 JOIN documents d ON d.document_id = c.document_id AND d.current_version = c.version
-JOIN document_versions v ON v.document_id = c.document_id AND v.version = c.version;
+JOIN document_versions v ON v.document_id = c.document_id AND v.version = c.version
+WHERE d.trashed_at IS NULL
+AND NOT EXISTS (SELECT FROM closed_workspaces w WHERE w.owner_sub = d.owner_sub);
 
 COMMIT;

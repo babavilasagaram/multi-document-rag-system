@@ -1,0 +1,88 @@
+name: Production safety
+on:
+  pull_request:
+  push:
+    branches: [main, feature/direct-onnx]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: safety-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit --audit-level high
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: rag_versions_test
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rag_versions_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PYTHON_DOTENV_DISABLED: '1'
+      DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/rag_versions_test
+      VERSION_TEST_DSN: postgresql://postgres:ci-only@127.0.0.1:5432/rag_versions_test
+      GROQ_API_KEY: offline-test
+      GOOGLE_CLIENT_ID: ci.apps.googleusercontent.com
+      EMBEDDING_BACKEND: onnx
+      RAG_LOAD_TEST: '1'
+      RAG_SOAK_SECONDS: '20'
+      LOG_LEVEL: WARNING
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Check secrets and install deployment environment
+        run: |
+          python -m venv /tmp/auditor
+          /tmp/auditor/bin/pip install -r requirements-safety.txt
+          /tmp/auditor/bin/python scripts/check_secrets.py
+          python -m pip install --only-binary=:all: -r requirements-onnx.txt -r requirements-test.txt
+          python -m pip check
+          python -m pip freeze > /tmp/resolved.txt
+          /tmp/auditor/bin/pip-audit --disable-pip --no-deps -r /tmp/resolved.txt
+      - name: Rehearse migrations
+        run: |
+          for sql in schema schema rollback_workspace schema; do
+            psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "database/$sql.sql"
+          done
+      - name: Check API, isolation and load against disposable PostgreSQL
+        run: |
+          python -m pytest -q tests/test_{auth,api,embedding_backend,chunker,citation_validation,backend,versions,monitoring,grafana}.py
+      - name: Stage API on loopback and smoke test
+        run: |
+          python -m uvicorn app.api.main:app --host 127.0.0.1 --port 8080 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8080/health/ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/documents)" = 401
+      - name: Build ONNX deployment image
+        run: docker build --target onnx -t rag-ci .

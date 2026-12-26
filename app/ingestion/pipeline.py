@@ -6,7 +6,7 @@ import logging
 from app.config import DEFAULT_CHUNKING, settings
 from app.observability import event, timed
 
-from app.ingestion.loader import load_pdf
+from app.ingestion.loader import extract_isolated, load_pdf, PDFLimit
 from app.ingestion.chunker import chunk_documents
 from app.embeddings.embedder import embed_documents
 from app.database.vector_store import store_embeddings
@@ -53,7 +53,7 @@ def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=N
 
     # Load PDF.
     with timed("pdf_extraction"):
-        documents = load_pdf(str(pdf_path))
+        documents = extract_isolated(pdf_path, settings) if filename else load_pdf(str(pdf_path))
 
     # Preserve the normalized source path.
     for document in documents:
@@ -61,6 +61,8 @@ def ingest_pdf(file_path, *, filename=None, document_id=None, expected_version=N
 
     # Chunk documents.
     chunks = chunk_documents(documents)
+    if len(chunks) > settings.max_pdf_chunks:
+        raise PDFLimit()
 
     # Generate embeddings.
     with timed("document_embedding"):
