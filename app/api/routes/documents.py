@@ -109,7 +109,7 @@ def process_upload(owner, file, document_id=None, expected_version=None):
                 if duplicate:
                     return DocumentUploadResponse(**duplicate, message="This document is already indexed.")
             else:
-                cursor.execute("SELECT current_version FROM documents WHERE document_id = %s AND owner_sub = %s",
+                cursor.execute("SELECT current_version FROM documents WHERE document_id = %s AND owner_sub = %s AND trashed_at IS NULL",
                                (document_id, owner))
                 row = cursor.fetchone()
                 if not row:
@@ -151,7 +151,7 @@ def process_upload(owner, file, document_id=None, expected_version=None):
     "",
     response_model=DocumentListResponse,
 )
-def list_documents(owner: Owner):
+def list_documents(owner: Owner, trash: bool = False):
 
     with get_connection() as conn:
         with conn.cursor() as cursor:
@@ -166,13 +166,13 @@ def list_documents(owner: Owner):
                     ON (v.document_id, v.version) = (d.document_id, d.current_version)
                 LEFT JOIN document_chunks c
                     ON (c.document_id, c.version) = (d.document_id, d.current_version)
-                WHERE d.owner_sub = %s
+                WHERE d.owner_sub = %s AND (d.trashed_at IS NOT NULL) = %s
                 GROUP BY
                     d.document_id,
                     d.current_version, v.original_filename,
                     d.updated_at
                 ORDER BY d.updated_at DESC;
-                """, (owner,)
+                """, (owner, trash)
             )
 
             rows = cursor.fetchall()
@@ -198,7 +198,7 @@ def list_versions(document_id: int, owner: Owner):
             """SELECT v.version, v.original_filename, count(c.id)
                FROM document_versions v LEFT JOIN document_chunks c USING (document_id, version)
                JOIN documents d ON d.document_id = v.document_id
-               WHERE v.document_id = %s AND d.owner_sub = %s
+               WHERE v.document_id = %s AND d.owner_sub = %s AND d.trashed_at IS NULL
                GROUP BY v.version, v.original_filename ORDER BY v.version DESC""",
             (document_id, owner),
         ).fetchall()
@@ -206,3 +206,21 @@ def list_versions(document_id: int, owner: Owner):
         raise HTTPException(status_code=404, detail="Document not found.")
     return [DocumentItem(document_id=document_id, version=v, filename=name, chunks=count)
             for v, name, count in rows]
+
+
+@router.put("/{document_id}/trash")
+def set_trash(document_id: int, owner: Owner, trashed: bool, expected_version: int = Query(..., ge=1)):
+    with get_connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))", (owner,))
+        row = db.execute(
+            """SELECT current_version FROM documents WHERE document_id = %s AND owner_sub = %s
+               AND NOT EXISTS (SELECT FROM closed_workspaces WHERE owner_sub = %s) FOR UPDATE""",
+            (document_id, owner, owner),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Document not found.")
+        if row[0] != expected_version:
+            raise HTTPException(409, "Document changed. Refresh and try again.")
+        db.execute("""UPDATE documents SET trashed_at = CASE WHEN %s THEN coalesce(trashed_at, now()) END
+                      WHERE document_id = %s AND owner_sub = %s""", (trashed, document_id, owner))
+    return {"trashed": trashed}

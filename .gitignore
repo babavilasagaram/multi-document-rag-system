@@ -26,6 +26,7 @@ Thumbs.db
 *.log
 
 # Local database backups
+backups/
 *.dump
 *.backup
 
