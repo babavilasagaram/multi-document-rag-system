@@ -90,9 +90,9 @@ The question-answering pipeline:
 
 1. Converts the user's question into an embedding.
 2. Retrieves relevant document chunks using vector similarity.
-3. Optionally retrieves results from multiple query variations.
-4. Combines rankings using Reciprocal Rank Fusion.
-5. Passes retrieved context to the language model.
+3. Optionally adds PostgreSQL full-text matches for the same owner.
+4. Reranks by query coverage and filters duplicate evidence.
+5. Checks for missing evidence before passing context to the language model.
 6. Generates an answer using the supplied document context.
 7. Validates citation references and formats source information.
 
@@ -150,7 +150,7 @@ The current PDF extraction approach uses PyMuPDF. Wide pages are split into left
 
 ## 4. Retrieval Strategies
 
-The system implements two retrieval approaches.
+The API uses one query. Its [Phase 3 defaults and benchmarks](evaluation/README.md#phase-3-retrieval) cover duplicate filtering, optional full-text search, reranking and early abstention. Multi-query fusion remains available for experiments.
 
 ### Single-Query Retrieval
 
@@ -815,7 +815,7 @@ results = retrieve_multi_query(
 
 ## 12. Evaluation and Experimental Results
 
-See the [Phase 2 benchmark](evaluation/README.md) for current page-level retrieval results, reviewed synthetic answers, CI regression checks and limitations of the historical chunk labels below.
+See the [Phase 2 and 3 benchmarks](evaluation/README.md) for page-level retrieval results, reviewed synthetic answers, CI regression checks and limitations of the historical chunk labels below.
 
 An important part of this project is evaluating retrieval and generation rather than assuming that a working pipeline produces reliable answers.
 

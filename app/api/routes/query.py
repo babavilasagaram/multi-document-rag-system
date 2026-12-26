@@ -3,7 +3,7 @@ from app.api.auth import Owner
 from app.config import settings
 from app.observability import timed, event
 
-from app.retrieval.retriever import retrieve_documents
+from app.retrieval.quality import retrieve_documents
 from app.generation.generator import generate_answer
 
 from app.api.schemas.query import (

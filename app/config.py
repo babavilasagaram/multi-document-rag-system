@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     chunk_size: int = Field(DEFAULT_CHUNKING[0], gt=0)
     chunk_overlap: int = Field(DEFAULT_CHUNKING[1], ge=0)
     retrieval_top_k: int = Field(6, ge=1, le=100)
+    retrieval_deduplicate: bool = True
+    retrieval_hybrid: bool = False
+    retrieval_rerank: bool = True
+    retrieval_guard: bool = True
     similarity_threshold: float = Field(0.40, ge=-1, le=1)
     llm_model: str = Field("openai/gpt-oss-120b", min_length=1)
     llm_temperature: float = Field(0, ge=0, le=2)

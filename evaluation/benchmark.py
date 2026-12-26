@@ -33,7 +33,7 @@ def index(db, documents):
 
     # Shadow both production relations in one session. Never query existing document data.
     db.execute("SET LOCAL search_path = pg_temp, public")
-    db.execute("CREATE TEMP TABLE documents (document_id int PRIMARY KEY, owner_sub text)")
+    db.execute("CREATE TEMP TABLE documents (document_id int PRIMARY KEY, owner_sub text, content_hash text)")
     db.execute("""CREATE TEMP TABLE active_document_chunks (
         id int PRIMARY KEY, content text, metadata jsonb, original_filename text,
         document_id int, version int, embedding vector(384))""")
@@ -49,7 +49,7 @@ def index(db, documents):
             extracted = chunk_documents(load_pdf(path))
             if len(extracted) != len(pages):
                 raise ValueError("Check PDF extraction and chunking")
-            db.execute("INSERT INTO pg_temp.documents VALUES (%s,'benchmark')", (i,))
+            db.execute("INSERT INTO pg_temp.documents VALUES (%s,'benchmark',%s)", (i, name))
             for chunk in extracted:
                 chunk["metadata"]["document_id"] = i
                 chunks.append(chunk)
@@ -182,6 +182,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--strategies", action="store_true")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--gate", action="store_true")
     args = parser.parse_args(argv)
@@ -199,6 +200,10 @@ def main(argv=None):
     with database() as db:
         count = index(db, documents)
         rankings = rank(db, cases, args.compare)
+        if args.strategies:
+            from evaluation.strategies import measure
+            runs = measure(db, cases)
+            (args.output / "strategies.json").write_text(json.dumps(runs, indent=2), encoding="utf-8")
         db.rollback()
     digest = hashlib.sha256(json.dumps([documents, [vars(c) for c in cases]], sort_keys=True).encode()).hexdigest()
     report = dict(revision=f"git:{REVISION}", dataset_sha256=f"sha256:{digest}",
@@ -212,6 +217,9 @@ def main(argv=None):
     if args.gate:
         from evaluation.regression import check
         check(report)
+        if args.strategies:
+            from evaluation.strategies import check_strategies
+            check_strategies(report, runs)
     if args.live:
         generate(cases, rankings, args.output)
 
