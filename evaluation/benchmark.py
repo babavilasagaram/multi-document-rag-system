@@ -136,15 +136,16 @@ def summarize(cases, rankings, prefix=""):
 
 
 class LiveBudget:
-    def __init__(self, llm):
+    def __init__(self, llm, *, max_calls=20):
         self.llm = llm
+        self.max_calls = max_calls
         self.calls = self.tokens = 0
         self.incomplete = False
 
     def invoke(self, rendered, owner_sub):
         from app.config import settings
         upper = len(rendered.to_string().encode()) + 512 + settings.llm_max_output_tokens
-        if self.incomplete or self.calls >= 20 or self.tokens + upper > 50_000:
+        if self.incomplete or self.calls >= self.max_calls or self.tokens + upper > 50_000:
             raise RuntimeError("Evaluation budget exhausted")
         self.calls += 1
         self.incomplete = True
