@@ -23,7 +23,12 @@ def direct_onnx(batch_size=4):
     config = json.loads(Path(files["sentence_bert_config.json"]).read_text())
     tokenizer.enable_truncation(max_length=config["max_seq_length"])
     tokenizer.enable_padding(pad_id=tokenizer.token_to_id("[PAD]"), pad_token="[PAD]")
-    session = ort.InferenceSession(files["onnx/model.onnx"], providers=["CPUExecutionProvider"])
+    # Requests can already run concurrently. A host-sized thread pool can
+    # starve the isolated OCR process under a shared container CPU quota.
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    session = ort.InferenceSession(files["onnx/model.onnx"], sess_options=options,
+                                   providers=["CPUExecutionProvider"])
 
     def encode(texts):
         vectors = []
