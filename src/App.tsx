@@ -34,11 +34,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { API_BASE_URL, askQuestion, getDocuments, getErrorMessage, getHealth, getVersions, uploadDocument } from './api/client'
+import { API_BASE_URL, research, getDocuments, getErrorMessage, getHealth, getVersions, uploadDocument, type ResearchAnswer } from './api/client'
+import { Citations, Feedback, PagePreview, ScopePicker } from './components/ResearchTools'
 import type {
   ConnectionState,
   DocumentRecord,
-  QueryResponse,
+  SourceReference,
   UploadProgress,
   UploadResponse,
 } from './api/types'
@@ -54,7 +55,8 @@ type ViewMode = 'grid' | 'list'
 interface ChatMessage {
   id: number
   question: string
-  response?: QueryResponse
+  response?: ResearchAnswer
+  progress?: string
   error?: string
 }
 
@@ -392,26 +394,45 @@ function OverviewPage({
 }
 
 function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
+  const [scope,setScope] = useState<number[]>([])
+  const [picking,setPicking] = useState(false)
+  const [preview,setPreview] = useState<SourceReference>()
+  const inFlight = useRef<AbortController | null>(null)
+  useEffect(()=>()=>inFlight.current?.abort(),[])
   const [question, setQuestion] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [selectedMessage, setSelectedMessage] = useState<number | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
 
+  function reset() {
+    setMessages([])
+    setSelectedMessage(null)
+    setQuestion('')
+    setPreview(undefined)
+  }
+
   async function submit(rawQuestion: string) {
     const cleanQuestion = rawQuestion.trim()
-    if (!cleanQuestion || loading) return
+    if (!cleanQuestion || loading || inFlight.current) return
+    const controller = new AbortController()
+    inFlight.current = controller
     const id = Date.now()
     setQuestion('')
     setLoading(true)
     setMessages((current) => [...current, { id, question: cleanQuestion }])
     try {
-      const response = await askQuestion(cleanQuestion)
+      const previous = [...messages].reverse().find(m=>m.response)?.response?.answer_id
+      const response = await research(cleanQuestion, scope, previous, progress=>{
+        setMessages(current=>current.map(m=>m.id===id?{...m,progress}:m))
+        endRef.current?.scrollIntoView({block:'nearest'})
+      }, controller.signal)
       setMessages((current) => current.map((message) => message.id === id ? { ...message, response } : message))
       setSelectedMessage(id)
     } catch (error) {
       setMessages((current) => current.map((message) => message.id === id ? { ...message, error: getErrorMessage(error) } : message))
     } finally {
+      inFlight.current = null
       setLoading(false)
       setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 50)
     }
@@ -421,13 +442,23 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
 
   return (
     <div className="research-layout">
+      {picking && <ScopePicker docs={documents} ids={scope} close={()=>setPicking(false)}
+        apply={ids=>{
+          if(ids.length!==scope.length || ids.some(id=>!scope.includes(id))) { reset(); setScope(ids) }
+          setPicking(false)
+        }}/>}
+      {preview && <PagePreview source={preview} close={()=>setPreview(undefined)}/>}
       <section className="conversation">
         <div className="conversation-context">
           <div>
             <span className="context-dot" />
-            <span>{documents.length} indexed {documents.length === 1 ? 'document' : 'documents'} available</span>
+            <button className="scope-trigger" disabled={loading} onClick={()=>setPicking(true)}>
+              {scope.length===1 ? documents.find(d=>d.document_id===scope[0])?.filename :
+                scope.length ? `${scope.length} selected` : `All documents (${documents.length})`} ▾
+            </button>
           </div>
-          <span>Session only</span>
+          <span>Last two answered turns · 30 min</span>
+          <button className="new-chat" disabled={loading} onClick={reset}>New chat</button>
         </div>
 
         <div className={`message-canvas ${messages.length ? 'has-messages' : ''}`}>
@@ -461,13 +492,16 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
                     <div className="answer-avatar"><Sparkles size={17} /></div>
                     <div className="answer-body">
                       <div className="answer-label">RAG Workspace</div>
-                      {!message.response && !message.error && <ThinkingState />}
+                      {!message.response && !message.error && (message.progress ?
+                        <p className="draft-answer" role="status">{message.progress}</p> : <ThinkingState />)}
                       {message.error && (
                         <div className="answer-error"><CircleAlert size={17} /><span>{message.error}</span></div>
                       )}
                       {message.response && (
                         <>
-                          <MarkdownText text={message.response.answer} />
+                          <MarkdownText text={message.response.answer} sources={message.response.sources} open={setPreview}/>
+                          <Citations sources={message.response.sources} open={setPreview}/>
+                          <Feedback id={message.response.answer_id}/>
                           {message.response.sources.length > 0 ? (
                             <button className="source-summary" onClick={() => setSelectedMessage(message.id)}>
                               <span className="source-stack"><FileText size={14} /></span>
@@ -499,6 +533,7 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
               }
             }}
             placeholder="Ask a question about your documents..."
+            maxLength={2000}
             rows={2}
             disabled={loading}
             aria-label="Research question"
@@ -520,14 +555,14 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
         {activeSources.length ? (
           <div className="source-list">
             {activeSources.map((source, index) => (
-              <div className="source-card" key={`${source.document_id}-${source.version}-${source.page}`}>
+              <button className="source-card" key={`${source.document_id}-${source.version}-${source.page}`} onClick={()=>setPreview(source)}>
                 <div className="source-index">{String(index + 1).padStart(2, '0')}</div>
                 <FileText size={19} />
                 <div>
                   <strong title={source.filename}>{source.filename}</strong>
                   <span>#{source.document_id} · v{source.version} · Page {source.page}</span>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         ) : (
@@ -543,7 +578,22 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
   )
 }
 
-function MarkdownText({ text }: { text: string }) {
+function MarkdownText({ text, sources, open }: {
+  text: string, sources: SourceReference[], open: (s: SourceReference) => void
+}) {
+  function inlineMarkdown(line: string) {
+    return line.split(/(\[Source: .*?, Page: \d+\])/g).map((part, index) => {
+      const matches = sources.filter(s => part === '[Source: ' + s.filename + ', Page: ' + s.page + ']')
+      // Identical labels can refer to distinct documents. Keep their ID-specific buttons below.
+      if (matches.length === 1) {
+        const source = matches[0]
+        return <button key={index} className="inline-source" onClick={()=>open(source)}>
+          {source.filename}, p. {source.page}
+        </button>
+      }
+      return <span key={index}>{inlineFormatting(part)}</span>
+    })
+  }
   const lines = text.split('\n')
   const nodes: ReactNode[] = []
   let list: string[] = []
@@ -569,7 +619,7 @@ function MarkdownText({ text }: { text: string }) {
   return <div className="markdown-answer">{nodes}</div>
 }
 
-function inlineMarkdown(text: string) {
+function inlineFormatting(text: string) {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
   return parts.map((part, index) => {
     if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>

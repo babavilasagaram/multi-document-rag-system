@@ -59,7 +59,7 @@ def me(identity: Annotated[dict, Depends(authenticate)]):
 def current_owner(request: Request, identity: Annotated[dict, Depends(authenticate)]) -> str:
     operation = "read"
     if request.method == "POST":
-        operation = "query" if request.scope["route"].path == "/query" else "upload"
+        operation = "query" if request.scope["route"].path in ("/query", "/query/stream") else "upload"
     consume(identity["sub"], operation)
     return identity["sub"]
 

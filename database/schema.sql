@@ -124,4 +124,12 @@ JOIN document_versions v ON v.document_id = c.document_id AND v.version = c.vers
 WHERE d.trashed_at IS NULL
 AND NOT EXISTS (SELECT FROM closed_workspaces w WHERE w.owner_sub = d.owner_sub);
 
+CREATE TABLE IF NOT EXISTS answer_feedback (
+    answer_id UUID PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    helpful BOOLEAN NOT NULL,
+    sources JSONB NOT NULL,
+    rated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 COMMIT;

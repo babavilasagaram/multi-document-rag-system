@@ -30,6 +30,7 @@ WITH scoped AS NOT MATERIALIZED (
            1 - (a.embedding <=> %(vector)s::vector) AS cosine, d.content_hash
     FROM active_document_chunks a JOIN documents d ON d.document_id = a.document_id
     WHERE d.owner_sub IS NOT DISTINCT FROM %(owner)s
+      AND (%(documents)s::bigint[] IS NULL OR a.document_id = ANY(%(documents)s::bigint[]))
 )
 (SELECT *, 0::real AS lexical FROM scoped ORDER BY cosine DESC, id LIMIT %(pool)s)
 """
@@ -42,11 +43,12 @@ UNION ALL
 """
 
 
-def candidates(question, top_k, owner, hybrid):
+def candidates(question, top_k, owner, hybrid, document_ids=None):
     vector = retriever.embed_query(question)
     words = list(dict.fromkeys(terms(question)))[:32] if hybrid else []
     params = dict(vector="[" + ",".join(map(str, vector)) + "]", owner=owner,
                   words=" OR ".join(words), pool=max(60, top_k))
+    params["documents"] = document_ids
     with retriever.get_connection() as db:
         rows = db.execute(SCOPED + (LEXICAL if words else ""), params).fetchall()
     found = {}
@@ -132,7 +134,11 @@ def configured():
                     settings.retrieval_rerank, settings.retrieval_guard)
 
 
-def retrieve_documents(query, top_k=6, *, owner_sub=None):
+def retrieve_documents(query, top_k=6, *, owner_sub=None, document_ids=None):
     strategy = configured()
-    chunks = search(query, top_k, owner_sub, strategy)
+    if document_ids is None:
+        chunks = search(query, top_k, owner_sub, strategy)
+    else:
+        pool = candidates(query, top_k, owner_sub, strategy.hybrid, document_ids)
+        chunks = select(query, pool, top_k, strategy)
     return [] if strategy.guard and missing_evidence(query, chunks) else chunks

@@ -37,7 +37,10 @@ def query_documents(request: QueryRequest, owner: Owner):
         answer = generate_answer(question, retrieved_chunks, cited_sources=cited, owner_sub=owner)
     event("query_result", chunks=len(retrieved_chunks), citations=len(cited))
 
-    # 3. Extract sources actually cited in the answer.
+    return build_response(question, answer, cited)
+
+
+def build_response(question, answer, cited):
     sources = []
     seen_sources = set()
 

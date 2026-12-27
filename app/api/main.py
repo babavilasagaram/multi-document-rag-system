@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 
 from app.api import auth, monitoring
 from app.database.budget import BudgetExceeded
-from app.api.routes import documents, query
+from app.api.routes import documents, query, research
 from app.config import settings
 from app.database.connection import get_connection
 from app.embeddings import embedder
@@ -144,3 +144,4 @@ app.include_router(auth.router)
 app.include_router(monitoring.router)
 app.include_router(documents.router)
 app.include_router(query.router)
+app.include_router(research.router)

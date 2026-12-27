@@ -46,7 +46,7 @@ function safeMessage(payload: unknown, fallback: string) {
   return fallback
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchResponse(path: string, init?: RequestInit) {
   let response: Response
   try {
     const active = session
@@ -58,11 +58,60 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError('The RAG backend is unavailable. Check that the API is running and try again.')
   }
 
-  const payload = await response.json().catch(() => null)
   if (!response.ok) {
+    const payload = await response.json().catch(() => null)
     throw new ApiError(safeMessage(payload, `The request failed with status ${response.status}.`), response.status)
   }
+  return response
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetchResponse(path, init)
+  const payload = await response.json().catch(() => null)
   return payload as T
+}
+
+export function previewPage(source: SourceReference) {
+  return request<{passages: string[], digest: string, signature: string}>(
+    `/documents/${source.document_id}/versions/${source.version}/pages/${source.page}`)
+}
+
+export function saveFeedback(id: string, helpful: boolean) {
+  return request(`/query/${id}/feedback`, {
+    method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({helpful}),
+  })
+}
+
+export type ResearchAnswer = QueryResponse & {answer_id: string}
+
+export async function research(question: string, ids: number[], previous: string | undefined,
+                               progress: (text: string) => void, signal: AbortSignal): Promise<ResearchAnswer> {
+  const response = await fetchResponse('/query/stream', {
+    method:'POST', signal, headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({question, previous, document_ids: ids.length ? ids : null}),
+  })
+  if (!response.body) throw new ApiError('No response stream.')
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let pending = ''
+  try {
+    while (true) {
+      const {value,done} = await reader.read()
+      if (done) throw new ApiError('Answer interrupted. Please retry.')
+      pending += value
+      const lines = pending.split('\n')
+      pending = lines.pop()!
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const item = JSON.parse(line)
+        if (item.type === 'error') throw new ApiError(item.text)
+        if (item.type === 'status' || item.type === 'draft') progress(item.text)
+        if (item.type === 'final' && typeof item.answer === 'string' && Array.isArray(item.sources)
+            && typeof item.answer_id === 'string') return item
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
 }
 
 export function getHealth() {

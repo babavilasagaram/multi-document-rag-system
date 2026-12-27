@@ -162,21 +162,24 @@ def invoke_model(rendered, owner_sub):
 
         if owner_sub is None:
             return result
-        usage = getattr(result, "usage_metadata", None)
-        try:
-            reported = budget.settle(owner_sub, day, reserved, usage)
-        except (psycopg.Error, RuntimeError):
-            # The reservation was committed before the call. Do not retry
-            # a successful generation if the accounting update failed.
-            event("usage_settlement_failed", logging.ERROR)
-            reported = False
-        if reported:
-            event("generation_usage", input_tokens=usage["input_tokens"],
-                  output_tokens=usage["output_tokens"], total_tokens=usage["total_tokens"])
-        else:
-            event("usage_unconfirmed", logging.WARNING, reserved=reserved)
-        provider.labels("reported" if reported else "unconfirmed").inc()
+        settle_usage(owner_sub, day, reserved, getattr(result, "usage_metadata", None))
         return result
+
+
+def settle_usage(owner_sub, day, reserved, usage):
+    from app.database import budget
+    try:
+        reported = budget.settle(owner_sub, day, reserved, usage)
+    except (psycopg.Error, RuntimeError):
+        # Retain the reservation without retrying successful generation.
+        event("usage_settlement_failed", logging.ERROR)
+        reported = False
+    if reported:
+        event("generation_usage", input_tokens=usage["input_tokens"],
+              output_tokens=usage["output_tokens"], total_tokens=usage["total_tokens"])
+    else:
+        event("usage_unconfirmed", logging.WARNING, reserved=reserved)
+    provider.labels("reported" if reported else "unconfirmed").inc()
 
 
 def generate_answer(
@@ -229,6 +232,12 @@ def generate_answer(
         sources = {str(i): c["metadata"] for i, c in enumerate(retrieved_chunks, 1)}
         return validate_and_format_citations(verified, sources, cited_sources)
 
+    rendered, sources = render_passages(question, retrieved_chunks, prompt_template)
+    response = StrOutputParser().invoke(invoke_model(rendered, owner_sub)).strip()
+    return validate_and_format_citations(response, sources, cited_sources)
+
+
+def render_passages(question, retrieved_chunks, prompt_template=None):
     context_parts = []
     sources = {}
 
@@ -260,17 +269,4 @@ Content:
         "context": context,
         "question": question
     })
-    response = StrOutputParser().invoke(invoke_model(rendered, owner_sub)).strip()
-
-    # 4.5 Handle legitimate abstention
-
-    if response.casefold() == ABSTENTION_MESSAGE.casefold():
-        return ABSTENTION_MESSAGE
-
-    # 4.6 Validate and format citations
-
-    return validate_and_format_citations(
-        response,
-        sources,
-        cited_sources,
-    )
+    return rendered, sources

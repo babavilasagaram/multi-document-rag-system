@@ -332,6 +332,67 @@ def test_lexical_recall_outside_vector_pool(version_db, monkeypatch):
     assert quality.search("AC867", 6, uuid4().hex, quality.Strategy(hybrid=True)) == []
 
 
+def test_research_session(version_db, signed_token, monkeypatch):
+    import json
+    from hashlib import sha256
+    from langchain_core.messages import AIMessageChunk
+    from app.api.main import app
+    from app.config import settings
+    from app.generation import generator
+    from app.retrieval import quality
+
+    alice = uuid4().hex
+    a = TestClient(app, headers=signed_token(alice))
+    b = TestClient(app, headers=signed_token(uuid4().hex))
+    original = pdf("Copper Point battery runtime is 40 hours.")
+    first = a.post("/documents/upload", files={"file": ("A.pdf", original)}).json()["document_id"]
+    second = a.post("/documents/upload", files={"file": ("B.pdf", pdf("West battery lasts 20 hours."))}).json()["document_id"]
+    page = f"/documents/{first}/versions/1/pages/1"
+    data = a.get(page).json()
+    assert "40 hours" in data["passages"][0]
+    assert sha256((sha256(original).hexdigest()+data["signature"]).encode()).hexdigest() == data["digest"]
+    assert b.get(page).status_code == a.get(page+"0").status_code == 404
+    monkeypatch.setattr(settings, "similarity_threshold", -1.)
+    prompts = []
+
+    def stream(self, prompt):
+        prompts.append(prompt.to_string())
+        yield AIMessageChunk(content="40 hours [")
+        yield AIMessageChunk(content="1]")
+        yield AIMessageChunk(content=".", usage_metadata=dict(input_tokens=21, output_tokens=4, total_tokens=25))
+
+    monkeypatch.setattr(type(generator.llm), "stream", stream)
+    path = "/query/stream"
+    req = dict(question="Copper Point battery runtime?", document_ids=[first])
+    assert TestClient(app).post(path, json=req).status_code == 401
+    assert b.post(path, json=req).status_code == 409
+    assert a.post(path, json=dict(req, document_ids=[])).status_code == 422
+    for hybrid in (True, False):
+        monkeypatch.setattr(settings, "retrieval_hybrid", hybrid)
+        hits = quality.retrieve_documents("West battery", owner_sub=alice, document_ids=[first])
+        assert [h["metadata"]["document_id"] for h in hits] == [first]
+    response = a.post(path, json=req)
+    frames = [json.loads(s) for s in response.iter_lines()]
+    assert [f["type"] for f in frames] == ["status", "status", "draft", "final"]
+    result = frames[-1]
+    assert result["sources"][0]["document_id"] == first and "B.pdf" not in prompts[0]
+    assert version_db.execute("SELECT charged FROM generation_usage WHERE account=%s", (alice,)).fetchone() == (25,)
+    previous = result["answer_id"]
+    feedback = f"/query/{previous}/feedback"
+    assert b.put(feedback, json={"helpful": True}).status_code == 404
+    for helpful in (True, False):
+        assert a.put(feedback, json={"helpful": helpful}).status_code == 200
+    assert version_db.execute("SELECT helpful,sources FROM answer_feedback WHERE owner_sub=%s", (alice,)).fetchall() == [
+        (False, [{"document_id": first, "version": 1, "page": 1}])]
+    follow = dict(req, question="What about its runtime?", previous=previous)
+    assert b.post(path, json=follow).status_code == 404
+    assert a.post(path, json=dict(follow, document_ids=[second])).status_code == 409
+    assert a.post(path, json=follow).status_code == 200
+    assert req["question"] in prompts[1] and follow["question"] in prompts[1]
+    assert a.put(f"/documents/{first}/trash?expected_version=1&trashed=true").status_code == 200
+    assert a.get(page).status_code == 404 and a.post(path, json=follow).status_code == 409
+
+
 def test_account_isolation(version_db, signed_token, monkeypatch):
     from app.api.main import app
     from app.api.routes import query
