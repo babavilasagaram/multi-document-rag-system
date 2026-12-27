@@ -189,6 +189,7 @@ def generate_answer(
     *,
     cited_sources=None,
     owner_sub=None,
+    current_question=None,
 ):
     """
     Generate an answer using retrieved document chunks.
@@ -225,7 +226,7 @@ def generate_answer(
         verifier = compact if settings.compact_answers else grounding
         rendered = verifier.render(question, retrieved_chunks)
         raw = StrOutputParser().invoke(invoke_model(rendered, owner_sub))
-        verified = verifier.verify(raw, retrieved_chunks, question)
+        verified = verifier.verify(raw, retrieved_chunks, current_question or question)
         if not verified:
             event("answer_abstained")
             return ABSTENTION_MESSAGE

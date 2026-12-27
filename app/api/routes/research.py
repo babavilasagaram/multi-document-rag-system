@@ -126,12 +126,13 @@ def frame(kind, **fields):
     return json.dumps(dict(type=kind, **fields), ensure_ascii=False) + "\n"
 
 
-def stream_answer(question, hits, owner, cited):
+def stream_answer(question, hits, owner, cited, *, current_question=None):
     if not hits or max(h["similarity"] for h in hits) < settings.similarity_threshold:
         return generator.ABSTENTION_MESSAGE
     if settings.verified_answers or settings.compact_answers:
         # These modes require verification of the entire JSON document before disclosure.
-        return generator.generate_answer(question, hits, cited_sources=cited, owner_sub=owner)
+        return generator.generate_answer(question, hits, cited_sources=cited, owner_sub=owner,
+                                         current_question=current_question)
     rendered, sources = generator.render_passages(question, hits)
     reserved = len(rendered.to_string().encode()) + 512 + settings.llm_max_output_tokens
     day = budget.reserve(owner, reserved)
@@ -187,7 +188,7 @@ def research(request: ResearchRequest, owner: Owner):
             yield frame("status", text="Checking evidence…")
             cited = []
             with timed("generation"):
-                answer = yield from stream_answer(prompt, hits, owner, cited)
+                answer = yield from stream_answer(prompt, hits, owner, cited, current_question=question)
             result = build_response(question, answer, cited)
             key = remember(owner, scope, history, result)
             event("query_result", chunks=len(hits), citations=len(cited))

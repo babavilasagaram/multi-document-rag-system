@@ -1,5 +1,9 @@
 # Phase 2 evaluation
 
+See [the fresh Phase 4 and 5.2 comparison](HOLDOUT.md) for paired live results and the Phase 6 check.
+
+See [Phase 5.2 verifier results](VERIFIER.md) for the completed 40-question comparison and offline replay.
+
 See [Phase 5.1 compact answers](COMPACT.md) for the partial three-way comparison and checkpoint instructions.
 
 See [Phase 5 answer safety](ANSWERS.md) for the expanded benchmark, paired Groq results and rollout switch.

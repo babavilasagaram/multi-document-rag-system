@@ -1,6 +1,7 @@
 """Fail closed on unverifiable output. Lexical checks are not entailment."""
 import json
 import re
+from decimal import Decimal
 
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -64,6 +65,12 @@ NAME = re.compile(r"\b[A-Z][\w-]+(?: [A-Z][\w-]+)+\b")
 def subjects(question):
     question = re.sub(r"^(?:Who|What|How|Does|Is|Compare|Explain|Describe|Give|List) ", "",
                       normalize(question))
+    # "At North Pier" names North Pier. Keep the name check for one-word places too.
+    prefix = re.match(r"^(?:At|In|For|From|By|On) ([A-Z][\w-]+)\b", question)
+    if prefix:
+        question = question[prefix.start(1):]
+        if not NAME.match(question):
+            return [prefix[1], *NAME.findall(question)]
     return NAME.findall(question)
 
 
@@ -82,10 +89,38 @@ def table_excerpt(question, passage, claim, quote):
             or re.search(r"[\[\]【】]", quote)
             or quote not in {normalize(line) for line in passage.splitlines()}):
         return None
-    names = [n for n in NAME.findall(question) if n in claim and normalize(passage).startswith(n + " ")]
+    names = [n for n in subjects(question) if n in claim and normalize(passage).startswith(n + " ")]
     if len(names) != 1:
         return None
     return f"{names[0]} — {label.strip()} | {value.strip()}"
+
+
+REPORT = re.compile(
+    r"(?:the )?([\w-]+) report (?:lists|gives|states) (?:the )?([\w -]+?) "
+    r"(?:as|is) (\d+(?:\.\d+)?) ([a-z]+)\.?", re.I)
+
+
+def format_verified(question, claims):
+    """Synthesize agreement only for two directly comparable, verbatim figures."""
+    if not claims:
+        return None
+    lines = [f"{claim}[{source}]" for claim, source, _ in claims]
+    if len(claims) != 2 or not re.search(r"\b(?:agree|disagree|conflict)\b", question, re.I):
+        return "\n".join(lines)
+    reports = []
+    for claim, source, evidence in claims:
+        match = REPORT.fullmatch(claim)
+        if not match or claim.rstrip(".") != normalize(evidence).rstrip("."):
+            return "\n".join(lines)
+        label, metric, value, unit = match.groups()
+        reports.append((label.casefold(), metric.casefold(), Decimal(value), unit.casefold(), source))
+    a, b = reports
+    query = normalize(question).casefold()
+    if (a[0] != b[0] and a[4] != b[4] and a[1] == b[1] and a[3] == b[3]
+            and all(re.search(r"\b" + re.escape(term) + r"\b", query) for term in (a[0], b[0], a[1]))):
+        conclusion = "agree" if a[2] == b[2] else "disagree"
+        lines.insert(0, f"The reports {conclusion} on this figure.[{a[4]}][{b[4]}]")
+    return "\n".join(lines)
 
 
 def verify(response, chunks, question):
@@ -112,8 +147,8 @@ def verify(response, chunks, question):
             claim = table_excerpt(question, chunks[item.source - 1]["text"], claim, quote)
             if not claim:
                 return None
-        lines.append(f"{claim}[{item.source}]")
+        lines.append((claim, item.source, quote))
         cited.append(passage)
     if not covers_subjects(question, cited):
         return None
-    return "\n".join(lines) or None
+    return format_verified(question, lines)

@@ -7,7 +7,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from pydantic import Field, TypeAdapter, ValidationError
 
 from app.generation.grounding import (
-    NAME, NEGATIVE, NUMBER, STOP, covers_subjects, normalize, numbers, subjects, words,
+    NAME, NEGATIVE, NUMBER, STOP, covers_subjects, format_verified, normalize, numbers, subjects, words,
 )
 
 
@@ -91,12 +91,33 @@ def linked_evidence(question, spans):
     return False
 
 
+def frequency_evidence(question, claims):
+    """Skip a standalone procedure only for a single subject and explicit interval."""
+    names = subjects(question)
+    if (len(names) != 1 or len(claims) != 2
+            or not re.fullmatch(r"How (?:often|frequently) [^,;?!]+\??", question, re.I)
+            or re.search(r"\b(?:and|or|procedure|process|steps|where|how to)\b", question, re.I)):
+        return claims
+    name = names[0]
+    for interval, procedure in (claims, claims[::-1]):
+        text = procedure[0]
+        if (interval[2].startswith(name + " ") and procedure[2].startswith(name + " ")
+                and re.search(r"\binterval\b", interval[0], re.I)
+                and re.search(r"\b\d+ (?:seconds?|minutes?|hours?|days?|weeks?)\b", interval[0], re.I)
+                and text == procedure[2] and text.startswith(name + " procedure:")
+                and re.fullmatch(r"(?:log|store|record|save|send|submit) \w+ "
+                                 r"(?:securely|remotely|locally|online|offline|electronically|manually)\.?",
+                                 text.partition(":")[2].strip(), re.I)):
+            return [interval]
+    return claims
+
+
 def verify(response, chunks, question):
     try:
         claims = Claims.validate_json(response, strict=True)
     except ValidationError:
         return None
-    lines, cited = [], []
+    lines = []
     for source, raw in claims:
         claim = normalize(raw)
         if not 1 <= source <= len(chunks) or re.search(r"[\[\]【】]", claim):
@@ -105,13 +126,14 @@ def verify(response, chunks, question):
         span = supporting_span(claim, passage)
         if not span:
             return None
-        cited.append(span)
         # Distinguish comparisons even when the model outputs only the two values.
         for name in subjects(question):
             if span.startswith(name + " ") and name.casefold() not in claim.casefold():
                 claim = f"{name} — {claim}"
                 break
-        lines.append(f"{claim}[{source}]")
+        lines.append((claim, source, span))
+    lines = frequency_evidence(question, lines)
+    cited = [span for _, _, span in lines]
     if not covers_subjects(question, cited) or not linked_evidence(question, cited):
         return None
-    return "\n".join(lines) or None
+    return format_verified(question, lines)
