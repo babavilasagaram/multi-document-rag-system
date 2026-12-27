@@ -155,15 +155,22 @@ def store_embeddings(embedded_chunks, source, content_hash, *, filename=None,
                VALUES (%s, %s, %s, %s)""",
             (document_id, version, filename, content_hash),
         )
-        cursor.executemany(
-            """INSERT INTO document_chunks
-               (document_id, version, chunk_index, content, metadata, embedding)
-               VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector)""",
-            ((document_id, version, index, chunk["text"],
-              json.dumps({**chunk["metadata"], "source": filename}),
-              "[" + ",".join(map(str, chunk["embedding"])) + "]")
-             for index, chunk in enumerate(embedded_chunks)),
-        )
+        rows = ((document_id, version, index, chunk["text"],
+                 json.dumps({**chunk["metadata"], "source": filename}),
+                 "[" + ",".join(map(str, chunk["embedding"])) + "]")
+                for index, chunk in enumerate(embedded_chunks))
+        if settings.bulk_copy and len(embedded_chunks) >= 32:
+            with cursor.copy("""COPY document_chunks
+                    (document_id, version, chunk_index, content, metadata, embedding)
+                    FROM STDIN""") as stream:
+                for row in rows:
+                    stream.write_row(row)
+        else:
+            cursor.executemany(
+                """INSERT INTO document_chunks
+                   (document_id, version, chunk_index, content, metadata, embedding)
+                   VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector)""", rows,
+            )
         cursor.execute(
             """UPDATE documents SET current_version = %s, content_hash = %s, updated_at = NOW()
                WHERE document_id = %s""",

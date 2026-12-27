@@ -12,6 +12,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, gen
 
 from app.config import settings
 from app.database.budget import daily_totals
+from app.database.connection import start_pool, stop_pool
 from app.observability import registry, event, provider
 from prometheus_client import Counter
 
@@ -92,6 +93,7 @@ async def export_loop(target):
 @asynccontextmanager
 async def lifespan(app):
     # Explicit process opt-in prevents local .env credentials mixing test and live data.
+    start_pool()
     task = None
     if os.getenv("GRAFANA_PUSH_ENABLED") == "1":
         target = destination(os.environ)
@@ -106,3 +108,4 @@ async def lifespan(app):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        stop_pool()

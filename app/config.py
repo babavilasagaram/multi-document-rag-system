@@ -20,6 +20,15 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     embedding_backend: Literal["auto", "onnx", "torch"] = "auto"
     embedding_batch_size: int = Field(4, gt=0)
+    db_pool_size: int = Field(2, ge=0, le=16)
+    db_pool_wait_seconds: float = Field(2, ge=.05, le=10)
+    query_cache_size: int = Field(0, ge=0, le=1024)
+    query_cache_seconds: int = Field(120, ge=1, le=600)
+    query_slots: int = Field(8, ge=1, le=32)
+    owner_slots: int = Field(3, ge=1, le=32)
+    embedding_slots: int = Field(2, ge=1, le=8)
+    admission_rss_mib: int = Field(0, ge=0)
+    bulk_copy: bool = False
     chunk_size: int = Field(DEFAULT_CHUNKING[0], gt=0)
     chunk_overlap: int = Field(DEFAULT_CHUNKING[1], ge=0)
     retrieval_top_k: int = Field(6, ge=1, le=100)

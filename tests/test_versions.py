@@ -313,6 +313,233 @@ def test_sustained_load(version_db, signed_token, monkeypatch):
           f"{memory[0]:.1f}/{max(memory):.1f}/{memory[-1]:.1f}")
 
 
+@pytest.mark.skipif(os.getenv("RAG_CAPACITY") != "1", reason="Explicit synthetic capacity sweep")
+@pytest.mark.parametrize("size,entries", [(0, 0), (2, 0), (4, 0), (8, 0), (4, 128)])
+def test_pool_sweep(version_db, signed_token, monkeypatch, size, entries):
+    from app.config import settings
+    from app.retrieval import retriever
+    monkeypatch.setattr(settings, "db_pool_size", size)
+    monkeypatch.setattr(settings, "query_cache_size", entries)
+    retriever._cache.clear()
+    print(f"pool={size} cache={entries}", flush=True)
+    test_sustained_load(version_db, signed_token, monkeypatch)
+
+
+def test_cache_and_admission(monkeypatch):
+    from app import capacity
+    from app.config import settings
+    from app.retrieval import retriever
+    from fastapi import HTTPException
+    clock = [0]
+    calls = []
+    monkeypatch.setattr(retriever, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(retriever, "embed_query", lambda q: calls.append(q) or [1.0])
+    monkeypatch.setattr(settings, "query_cache_size", 2)
+    retriever._cache.clear()
+    for name in ("one", "one", "two", "three", "one"):
+        retriever.query_vector("private question", name)
+    assert len(calls) == 4 and len(retriever._cache) == 2
+    assert "private question" not in str(retriever._cache)
+    clock[0] += settings.query_cache_seconds + 1
+    retriever.query_vector("private question", "one")
+    assert len(calls) == 5
+    retriever._cache.clear()
+    monkeypatch.setattr(settings, "owner_slots", 1)
+    monkeypatch.setattr(settings, "query_slots", 2)
+    with capacity.query_slot("one"):
+        with pytest.raises(HTTPException) as busy:
+            with capacity.query_slot("one"):
+                pytest.fail()
+        assert busy.value.status_code == 503 and busy.value.headers["Retry-After"]
+        with capacity.query_slot("two"), pytest.raises(HTTPException):
+            with capacity.query_slot("three"):
+                pytest.fail()
+    assert not capacity._owners
+    monkeypatch.setattr(settings, "admission_rss_mib", 1)
+    with pytest.raises(HTTPException):
+        capacity.check_memory()
+
+
+@pytest.mark.skipif(os.getenv("RAG_CAPACITY") != "1", reason="Explicit burst test")
+def test_burst(version_db, signed_token, monkeypatch):
+    from threading import Barrier
+    from collections import Counter
+    from app.api.main import app
+    from app.api.routes import query
+    from app.config import settings
+    from app import capacity
+    monkeypatch.setattr(settings, "db_pool_size", 4)
+    monkeypatch.setattr(settings, "query_cache_size", 128)
+
+    def slow(question, chunks, cited_sources, owner_sub):
+        sleep(.25)
+        return "Synthetic"
+
+    monkeypatch.setattr(query, "generate_answer", slow)
+    people = [signed_token(uuid4().hex) for _ in range(100)]
+    with TestClient(app) as client:
+        for count in (1, 5, 10, 20, 30, 50, 100):
+            gate = Barrier(count, timeout=20)
+
+            def request(user):
+                gate.wait()
+                response = client.post("/query", headers=user, json={"question": "Fictional?"})
+                if response.status_code == 503:
+                    assert response.headers.get("Retry-After") == "2"
+                    assert response.json()["code"] == "http_503"
+                return response.status_code
+
+            with ThreadPoolExecutor(count) as pool:
+                statuses = Counter(pool.map(request, people[:count]))
+            print(count, dict(statuses), flush=True)
+            assert set(statuses) <= {200, 503} and statuses[200] > 0
+            if count <= settings.query_slots:
+                assert statuses[200] == count
+            assert not capacity._owners
+            assert client.get("/health/live").status_code == 200
+
+
+@pytest.mark.skipif(not os.getenv("RAG_WORKSPACE_SECONDS"), reason="Opt-in multi-user research soak")
+def test_workspace_soak(version_db, signed_token, monkeypatch):
+    import json
+    import psutil
+    from langchain_core.messages import AIMessageChunk
+    from app.api.main import app
+    from app.config import settings
+    from app.generation import generator
+
+    seconds = int(os.environ["RAG_WORKSPACE_SECONDS"])
+    assert 1 <= seconds <= 3600
+    for name in ("queries_per_minute", "reads_per_minute", "llm_user_daily_tokens", "llm_daily_tokens"):
+        monkeypatch.setattr(settings, name, 100_000_000)
+    monkeypatch.setattr(settings, "similarity_threshold", -1.)
+    monkeypatch.setattr(settings, "db_pool_size", 4)
+    monkeypatch.setattr(settings, "query_cache_size", 128)
+
+    def stream(self, prompt):
+        sleep(.1)
+        yield AIMessageChunk(content="40 hours [1].",
+                             usage_metadata=dict(input_tokens=20, output_tokens=5, total_tokens=25))
+
+    monkeypatch.setattr(type(generator.llm), "stream", stream)
+    process = psutil.Process()
+    memory = []
+    with TestClient(app) as client:
+        users = [signed_token(uuid4().hex) for _ in range(8)]
+        ids = []
+        for i, headers in enumerate(users):
+            body = pdf(f"Private site {i} battery runtime is 40 hours.")
+            res = client.post("/documents/upload", headers=headers, files={"file": ("same.pdf", body)})
+            ids.append(res.json()["document_id"])
+
+        def worker(i):
+            samples = []
+            headers, doc = users[i], ids[i]
+            path = f"/documents/{doc}"
+
+            def call(verb, url, **kwargs):
+                start = perf_counter()
+                response = client.request(verb, url, headers=headers, **kwargs)
+                samples.append(perf_counter() - start)
+                assert response.status_code == 200
+                return response
+
+            turns = 0
+            while perf_counter() < deadline:
+                docs = call("GET", "/documents").json()["documents"]
+                assert [r["document_id"] for r in docs] == [doc]
+                previous = None
+                for question in ("Battery runtime?", "How long is it?"):
+                    response = call("POST", "/query/stream", json={
+                        "question": question, "document_ids": [doc], "previous": previous})
+                    final = json.loads(response.text.splitlines()[-1])
+                    assert final["type"] == "final"
+                    assert [s["document_id"] for s in final["sources"]] == [doc]
+                    previous = final["answer_id"]
+                call("PUT", f"/query/{previous}/feedback", json={"helpful": True})
+                page = call("GET", path + "/versions/1/pages/1").json()
+                assert f"site {i} " in page["passages"][0]
+                if turns % 10 == 0:
+                    for state in ("true", "false"):
+                        call("PUT", path + "/trash?expected_version=1&trashed=" + state)
+                turns += 1
+                sleep(.35)
+            return samples
+
+        started = perf_counter()
+        deadline = started + seconds
+        with ThreadPoolExecutor(8) as pool:
+            tasks = [pool.submit(worker, i) for i in range(8)]
+            while not all(t.done() for t in tasks):
+                memory.append(process.memory_info().rss / 1024**2)
+                if any(t.done() and t.exception() for t in tasks):
+                    deadline = 0
+                sleep(1)
+            times = sorted(t for task in tasks for t in task.result())
+        print(f"workspace requests={len(times)} rps={len(times)/(perf_counter()-started):.2f} "
+              f"p95={times[int(.95*len(times))]:.3f}s RSS start/peak/end="
+              f"{memory[0]:.1f}/{max(memory):.1f}/{memory[-1]:.1f}")
+
+
+def test_pool_lifecycle(version_db, monkeypatch):
+    from app.config import settings
+    from app.database import connection
+    monkeypatch.setattr(settings, "db_pool_size", 1)
+    monkeypatch.setattr(settings, "db_pool_wait_seconds", .4)
+    connection.start_pool()
+    try:
+        with connection.get_connection() as db:
+            pid = db.info.backend_pid
+            db.execute("SELECT set_config('app.owner','fixture',true)")
+            with pytest.raises(psycopg.OperationalError):
+                with connection.get_connection():
+                    pytest.fail("Pool exceeded limit")
+        with pytest.raises(psycopg.DataError):
+            with connection.get_connection() as db:
+                assert db.info.backend_pid == pid
+                assert not db.execute("SELECT current_setting('app.owner',true)").fetchone()[0]
+                db.execute("SELECT 1/0")
+        with connection.get_connection() as db:
+            assert db.execute("SELECT 1").fetchone() == (1,)
+        version_db.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        monkeypatch.setattr(connection._pool, "timeout", 5)
+        with connection.get_connection() as db:
+            assert db.info.backend_pid != pid
+    finally:
+        connection.stop_pool()
+
+
+def test_copy_and_pages(version_db, signed_token, monkeypatch):
+    from app.api.main import app
+    from app.config import settings
+    from app.database.vector_store import store_embeddings
+    owner = uuid4().hex
+    rows = [dict(text="tab\\t\tñ\n", metadata={"page": i+1}, embedding=[1.0]*384)
+            for i in range(256)]
+
+    def save(content):
+        return store_embeddings(content, uuid4().hex, uuid4().hex * 2,
+                                filename="copy.pdf", owner_sub=owner)
+
+    for enabled in (False, True):
+        monkeypatch.setattr(settings, "bulk_copy", enabled)
+        start = perf_counter()
+        for _ in range(3):
+            item = save(rows)
+        print(f"bulk={enabled} mean256={(perf_counter()-start)/3:.3f}s")
+        result = version_db.execute("""SELECT content,metadata->>'source' FROM document_chunks
+                                      WHERE document_id=%s""", (item["document_id"],)).fetchall()
+        assert result == [(rows[0]["text"], "copy.pdf")] * len(rows)
+    with pytest.raises(psycopg.Error):
+        save(rows + [dict(rows[0], embedding=[1.0])])
+    client = TestClient(app, headers=signed_token(owner))
+    pages = [client.get(f"/documents?limit=2&offset={offset}").json() for offset in (0, 2, 4, 6)]
+    assert all(p["total"] == 6 for p in pages)
+    assert not pages[-1]["documents"]
+    assert len({d["document_id"] for p in pages for d in p["documents"]}) == 6
+    assert all(d["chunks"] == 256 for p in pages for d in p["documents"])
+
+
 def test_lexical_recall_outside_vector_pool(version_db, monkeypatch):
     from app.database.vector_store import store_embeddings
     from app.retrieval import quality, retriever

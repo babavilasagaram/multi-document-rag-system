@@ -1,11 +1,47 @@
 
+from collections import OrderedDict
+from hashlib import sha256
+from threading import Lock
+from time import monotonic
+
+from app.capacity import embedding_slot
+from app.config import settings
+from app.observability import pressure, capacity
 from app.database.connection import get_connection
 from app.embeddings.embedder import embed_query
 
 
+_cache = OrderedDict()
+_lock = Lock()
+
+
+def query_vector(query, owner):
+    # Only embeddings are cached. Every search still reads current owner and version filters.
+    limit = settings.query_cache_size
+    if not limit or not owner:
+        with embedding_slot():
+            return embed_query(query)
+    key = (sha256(owner.encode()).digest(), sha256(query.encode()).digest())
+    with _lock:
+        item = _cache.pop(key, None)
+        if item and item[0] > monotonic():
+            _cache[key] = item
+            pressure.labels("cache_hit").inc()
+            return item[1]
+    pressure.labels("cache_miss").inc()
+    with embedding_slot():
+        vector = tuple(embed_query(query))
+    with _lock:
+        _cache[key] = monotonic() + settings.query_cache_seconds, vector
+        while len(_cache) > limit:
+            _cache.popitem(last=False)
+        capacity.labels("cache_entries").set(len(_cache))
+    return vector
+
+
 def retrieve_documents(query, top_k=3, *, owner_sub=None):
 
-    query_embedding = embed_query(query)
+    query_embedding = query_vector(query, owner_sub)
     vector = "[" + ",".join(map(str, query_embedding)) + "]"
 
     with get_connection() as conn:

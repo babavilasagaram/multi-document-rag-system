@@ -207,7 +207,8 @@ def _index(file_path, filename, document_id, expected_version, owner):
     "",
     response_model=DocumentListResponse,
 )
-def list_documents(owner: Owner, trash: bool = False):
+def list_documents(owner: Owner, trash: bool = False,
+                   limit: int | None = Query(None, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000)):
 
     with get_connection() as conn:
         with conn.cursor() as cursor:
@@ -216,22 +217,23 @@ def list_documents(owner: Owner, trash: bool = False):
                 """
                 SELECT
                     d.document_id, d.current_version, v.original_filename,
-                    COUNT(c.id) AS chunks
+                    (SELECT count(*) FROM document_chunks c
+                     WHERE (c.document_id,c.version)=(d.document_id,d.current_version)) AS chunks
                 FROM documents d
                 JOIN document_versions v
                     ON (v.document_id, v.version) = (d.document_id, d.current_version)
-                LEFT JOIN document_chunks c
-                    ON (c.document_id, c.version) = (d.document_id, d.current_version)
                 WHERE d.owner_sub = %s AND (d.trashed_at IS NOT NULL) = %s
-                GROUP BY
-                    d.document_id,
-                    d.current_version, v.original_filename,
-                    d.updated_at
-                ORDER BY d.updated_at DESC;
-                """, (owner, trash)
+                ORDER BY d.updated_at DESC, d.document_id DESC
+                LIMIT %s OFFSET %s;
+                """, (owner, trash, limit, offset)
             )
 
             rows = cursor.fetchall()
+            total = len(rows)
+            if limit is not None or offset:
+                cursor.execute("""SELECT count(*) FROM documents
+                                  WHERE owner_sub=%s AND (trashed_at IS NOT NULL)=%s""", (owner, trash))
+                total = cursor.fetchone()[0]
 
     documents = [
         DocumentItem(
@@ -243,7 +245,7 @@ def list_documents(owner: Owner, trash: bool = False):
 
     return DocumentListResponse(
         documents=documents,
-        total=len(documents),
+        total=total,
     )
 
 

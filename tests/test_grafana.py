@@ -12,6 +12,15 @@ ENV = {"GRAFANA_METRICS_URL": "https://prometheus-prod-1.grafana.net/api/prom/pu
        "GRAFANA_METRICS_USER": "123", "GRAFANA_METRICS_TOKEN": "private-test"}
 
 
+def test_capacity_dashboard(monkeypatch):
+    monkeypatch.setattr(monitoring, "daily_totals", lambda: {})
+    data = monitoring.payload().decode()
+    assert "db_calls_total=" in data and "capacity=" in data and "pressure_total=" in data
+    panels = grafana.dashboard("test", "Capacity", grafana.CAPACITY)["panels"]
+    assert len(panels) == 10
+    assert all('job="rag-api"' in panel["targets"][0]["expr"] for panel in panels)
+
+
 def test_quality_dashboard(monkeypatch):
     monkeypatch.setattr(monitoring, "daily_totals", lambda: {"helpful": 4, "unhelpful": 2})
     data = monitoring.payload().decode()

@@ -5,6 +5,7 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Lock
+from time import perf_counter
 from time import monotonic
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -24,7 +25,7 @@ from app.database.connection import get_connection
 from app.generation import generator
 from app.ingestion.pipeline import EXTRACTION_VERSION
 from app.config import DEFAULT_CHUNKING
-from app.observability import event, timed, provider, research_results, page_views
+from app.observability import event, timed, provider, research_results, page_views, wait
 from app.retrieval.quality import retrieve_documents
 
 router = APIRouter(tags=["Research"])
@@ -207,7 +208,12 @@ def research(request: ResearchRequest, owner: Owner):
 
     def measured():
         with timed("research_stream"):
-            yield from events()
+            start = perf_counter()
+            for line in events():
+                if start is not None and json.loads(line)["type"] in ("draft", "final"):
+                    wait.labels("first_content").observe(perf_counter() - start)
+                    start = None
+                yield line
 
     return StreamingResponse(measured(), media_type="application/x-ndjson",
                              headers={"X-Accel-Buffering": "no"})

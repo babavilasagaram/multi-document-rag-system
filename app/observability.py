@@ -11,6 +11,14 @@ import psutil
 from app.config import settings
 
 registry = CollectorRegistry()
+db_calls = Counter("rag_db_calls", "Application cursor calls (batches count once)", registry=registry)
+capacity = Gauge("rag_capacity", "Process capacity readings", ["stage"], registry=registry)
+pressure = Counter("rag_pressure", "Admission and cache outcomes", ["result"], registry=registry)
+wait = Histogram("rag_wait_seconds", "Wait or first content duration", ["stage"], registry=registry,
+                 buckets=(.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 10, 30))
+for outcome in ("cache_hit", "cache_miss", "query_busy", "owner_busy", "memory_busy",
+                "embedding_busy", "pool_busy"):
+    pressure.labels(outcome)
 uploads = Counter("rag_upload_jobs", "Background indexing results", ["result"], registry=registry)
 research_results = Counter("rag_research", "Research stream outcomes", ["result"], registry=registry)
 page_views = Counter("rag_page_views", "Successful cited page requests", registry=registry)

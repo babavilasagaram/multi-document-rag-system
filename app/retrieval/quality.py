@@ -44,7 +44,7 @@ UNION ALL
 
 
 def candidates(question, top_k, owner, hybrid, document_ids=None):
-    vector = retriever.embed_query(question)
+    vector = retriever.query_vector(question, owner)
     words = list(dict.fromkeys(terms(question)))[:32] if hybrid else []
     params = dict(vector="[" + ",".join(map(str, vector)) + "]", owner=owner,
                   words=" OR ".join(words), pool=max(60, top_k))

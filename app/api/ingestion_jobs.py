@@ -1,6 +1,7 @@
 """Single-worker queue with durable receipts. PDF bytes stay on the upload volume."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
+from time import perf_counter
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -11,11 +12,12 @@ from app.database.connection import get_connection
 
 from app.database.vector_store import DocumentConflict, DocumentNotFound, QuotaExceeded
 from app.ingestion.loader import InvalidPDF, PDFLimit
-from app.observability import event, uploads
+from app.observability import capacity, event, uploads, wait
 
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf")
 _lock = Lock()
 _active = {}
+capacity.labels('upload_outstanding').set_function(lambda: len(_active))
 
 
 def _save(key, receipt):
@@ -23,7 +25,8 @@ def _save(key, receipt):
         db.execute("UPDATE upload_jobs SET receipt=%s WHERE job_id=%s", (Jsonb(receipt), key))
 
 
-def _run(key, task):
+def _run(key, task, queued):
+    wait.labels("upload_queue").observe(perf_counter() - queued)
     try:
         _save(key, {"state": "processing"})
         result = _execute(task)
@@ -70,7 +73,7 @@ def _busy():
 def _start(owner, key, task):
     _active[key] = owner
     try:
-        _pool.submit(_run, key, task)
+        _pool.submit(_run, key, task, perf_counter())
     except RuntimeError:
         del _active[key]
         raise HTTPException(503, "Indexing unavailable.") from None

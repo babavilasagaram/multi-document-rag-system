@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
 from app.api.limits import consume
+from app.capacity import query_slot, check_memory
 from app.database.connection import get_connection
 from pydantic import BaseModel, StrictBool
 
@@ -56,12 +57,22 @@ def me(identity: Annotated[dict, Depends(authenticate)]):
     return {**identity, "workspace_controls": True}
 
 
-def current_owner(request: Request, identity: Annotated[dict, Depends(authenticate)]) -> str:
+def current_owner(request: Request, identity: Annotated[dict, Depends(authenticate)]):
     operation = "read"
     if request.method == "POST" and request.scope["route"].path != "/documents/jobs/resume":
         operation = "query" if request.scope["route"].path in ("/query", "/query/stream") else "upload"
-    consume(identity["sub"], operation)
-    return identity["sub"]
+    owner = identity["sub"]
+    if operation == "query":
+        # Admit after identity verification but before the first database checkout.
+        # Request-scoped yield holds the slot through streaming and disconnects.
+        with query_slot(owner):
+            consume(owner, operation)
+            yield owner
+    else:
+        if operation == "upload":
+            check_memory()
+        consume(owner, operation)
+        yield owner
 
 
 Owner = Annotated[str, Depends(current_owner)]

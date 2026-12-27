@@ -86,6 +86,7 @@ request = httpx.Request("POST", "https://example.invalid")
 
 
 @pytest.mark.parametrize("error,status,code", [
+    (connection.PoolBusy(secret), 503, "pool_busy"),
     (psycopg.OperationalError(secret), 503, "database_unavailable"),
     (psycopg.errors.QueryCanceled(secret), 504, "database_timeout"),
     (embedder.EmbeddingError(secret), 503, "embedding_unavailable"),
@@ -102,6 +103,8 @@ def test_service_errors(error, status, code):
     assert res.status_code == status and secret not in res.text
     assert res.json()["request_id"] == res.headers["X-Request-ID"]
     assert res.json()["code"] == code and res.json()["detail"]
+    if code == "pool_busy":
+        assert res.headers["Retry-After"] == "2"
 
 
 def test_log_privacy_and_request_ids(capsys):

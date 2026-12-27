@@ -57,7 +57,25 @@ QUALITY = [
      '{job="rag-api",stage="research_stream"}[15m])))', "95th percentile"),
     USAGE[1],
 ]
+CAPACITY = [
+    ("Database connections and waiters", "short",
+     'rag_capacity{job="rag-api",stage=~"pool_size|pool_available|requests_waiting"}', "{{stage}}"),
+    ("Active research and outstanding uploads", "short",
+     'rag_capacity{job="rag-api",stage=~"queries|upload_outstanding"}', "{{stage}}"),
+    ("Admission waits and first content · p95", "s",
+     f"histogram_quantile(0.95, sum by (stage,le) (rate(rag_wait_seconds_bucket{JOB}[5m])))", "{{stage}}"),
+    ("Capacity rejections · 5m estimate", "short",
+     'sum by (result) (increase(rag_pressure_total{job="rag-api",result=~".*_busy"}[5m]))', "{{result}}"),
+    ("Embedding cache hit rate", "percent",
+     '100 * sum(rate(rag_pressure_total{job="rag-api",result="cache_hit"}[5m])) / '
+     '(sum(rate(rag_pressure_total{job="rag-api",result=~"cache_hit|cache_miss"}[5m])) > 0)', "Hit rate"),
+    ("Cached query vectors", "short", 'rag_capacity{job="rag-api",stage="cache_entries"}', "Vectors"),
+    ("Database cursor calls per second", "short", f"sum(rate(rag_db_calls_total{JOB}[5m]))", "Calls"),
+    HEALTH[0], HEALTH[3], HEALTH[4],
+]
 RULES = [
+    ("pressure", "Repeated capacity rejections",
+     'sum(increase(rag_pressure_total{job="rag-api",result=~".*_busy"}[5m]))', "gte", 5, "1m"),
     ("budget", "Daily budget at 80% or higher", BUDGET, "gte", 80, "2m"),
     ("errors", "Five or more estimated server errors in 5m", ERRORS, "gte", 5, "0s"),
     ("latency", "Query p95 above 15 seconds", P95, "gt", 15, "5m"),
@@ -126,7 +144,8 @@ def install(client, email):
         raise RuntimeError("Folder UID conflict")
     for uid, title, charts in (("rag-health", "RAG · API health", HEALTH),
                                ("rag-usage", "RAG · Groq usage", USAGE),
-                               ("rag-quality", "RAG · Research quality", QUALITY)):
+                               ("rag-quality", "RAG · Research quality", QUALITY),
+                               ("rag-capacity", "RAG · Capacity", CAPACITY)):
         existing = request("GET", "dashboards/uid/" + uid)
         if not existing:
             request("POST", "dashboards/db", {"dashboard": dashboard(uid, title, charts),

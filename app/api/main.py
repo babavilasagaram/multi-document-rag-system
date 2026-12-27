@@ -14,7 +14,7 @@ from app.api import auth, monitoring
 from app.database.budget import BudgetExceeded
 from app.api.routes import documents, query, research
 from app.config import settings
-from app.database.connection import get_connection
+from app.database.connection import get_connection, PoolBusy
 from app.embeddings import embedder
 from app.ingestion.loader import InvalidPDF, PDFLimit
 from app.api.upload_limits import UploadLimits
@@ -56,6 +56,11 @@ async def http_error(request: Request, exc: HTTPException):
 @app.exception_handler(BudgetExceeded)
 async def budget_error(request: Request, exc: BudgetExceeded):
     return error_response(429, "daily_budget_exceeded", str(exc), {"Retry-After": str(exc.retry)})
+
+
+@app.exception_handler(PoolBusy)
+async def pool_busy(request: Request, exc: PoolBusy):
+    return error_response(503, "pool_busy", "Service busy. Retry shortly.", {"Retry-After": "2"})
 
 
 @app.exception_handler(RequestValidationError)
