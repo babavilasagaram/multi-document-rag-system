@@ -1,5 +1,7 @@
 # Multi-Document RAG System
 
+See [Phase 7 reliability and recovery](docs/phase-7.md) for interrupted uploads, backup drills, aggregate quality metrics and rollout steps.
+
 See [Phase 6 research workspace](docs/phase-6.md) for conversation memory, scoped search, PDF previews, streaming, feedback and rollout instructions.
 
 See the [production safety runbook](docs/production-safety.md) for CI, backup verification, workspace migration, rollback and upload limits. Apply the schema update before running this branch against an existing database.

@@ -51,6 +51,7 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
       votes.push(req.postDataJSON().helpful)
       return reply(req.postDataJSON())
     }
+    if (path === '/documents/jobs/resume') return reply({job_id: null})
     if (path === '/documents/upload') {
       expect(req.headers().prefer).toBe('respond-async')
       return reply({ job_id: 'a'.repeat(32), state: 'queued' }, 202)
@@ -102,13 +103,67 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
   await expect(page.getByText('Apples grow on trees.')).toBeVisible()
   await button('Close dialog').click()
   await page.setViewportSize({width:1280,height:800})
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await button('Copy with sources').first().click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('Orchard.pdf · #7 · v2 · p. 1')
   await button('New chat').click()
   await expect(button('Helpful answer')).toHaveCount(0)
+  const composer = page.getByLabel('Research question')
+  let attempts = 0
+  await page.route('**/mock/query/stream', route => {
+    attempts++
+    if (attempts === 1) return route.fulfill({ body: '{"type":"draft","text":"temporary"}\n' })
+    if (attempts === 2) return route.fulfill({ status:409, json:{ detail:'Conversation expired.' } })
+    return route.fulfill({ body:'{"type":"error","text":"Generation limit reached."}\n' })
+  })
+  await composer.fill('Recover me')
+  await button('Send question').click()
+  await expect(page.getByRole('alert')).toContainText('interrupted')
+  await expect(composer).toHaveValue('Recover me')
+  await expect(button('Helpful answer')).toHaveCount(0)
+  await button('Send question').click()
+  await button('Start fresh with question').click()
+  await expect(composer).toHaveValue('Recover me')
+  await button('Send question').click()
+  await expect(page.getByRole('alert')).toContainText('Generation limit reached')
+  await page.context().setOffline(true)
+  await expect(button('Send question')).toBeDisabled()
+  await page.context().setOffline(false)
+  await expect(button('Send question')).toBeEnabled()
+  expect(attempts).toBe(3)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/mock/query/stream', async route => {
+    await gate
+    await route.abort().catch(() => {})
+  })
+  await button('Send question').click()
+  await button('Stop answer').click()
+  release()
+  await expect(page.getByText(/Stopped. Your question/)).toBeVisible()
+  await expect(composer).toHaveValue('Recover me')
+  await button('Overview').click()
+  await button('AI Research').click()
+  await expect(composer).toHaveValue('Recover me')
   await button('Documents').click()
+  await button('Resume indexing').click()
+  await expect(page.getByText(/No pending uploads/)).toBeVisible()
   await page.locator('input[type=file]').first().setInputFiles({
     name: 'Orchard.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-test'),
   })
   await expect(page.getByText('Indexing finished.')).toBeVisible({ timeout: 10000 })
+  const missing = 'b'.repeat(32)
+  await page.route('**/mock/documents/jobs/resume', route => route.fulfill({json:{job_id:missing}}))
+  await page.route('**/mock/documents/jobs/' + missing, route =>
+    route.fulfill({json:{state:'failed',code:409,reupload:true,detail:'Original PDF required.'}}))
+  await page.route('**/mock/documents/jobs/' + missing + '/retry', route =>
+    route.fulfill({json:{...doc,status:'SKIPPED',message:'Verified original PDF.'}}))
+  await button('Resume indexing').click()
+  await expect(button('Retry with original PDF')).toBeVisible()
+  await page.getByLabel('Retry original PDF').setInputFiles({
+    name: 'Orchard.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-test'),
+  })
+  await expect(page.getByText('Verified original PDF.')).toBeVisible()
   const move = button('Move Orchard.pdf to Trash')
   page.once('dialog', dialog => dialog.dismiss())
   await move.click()

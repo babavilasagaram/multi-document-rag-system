@@ -45,7 +45,7 @@ import type {
 } from './api/types'
 import { Brand } from './components/Brand'
 import { SignIn } from './components/SignIn'
-import { ApiError, getTrash, setSession, setTrashed, setWorkspaceClosed, verifyAccount } from './api/client'
+import { ApiError, getTrash, MissingUpload, resumeIndex, setSession, setTrashed, setWorkspaceClosed, verifyAccount } from './api/client'
 
 type Account = Awaited<ReturnType<typeof verifyAccount>>
 
@@ -58,6 +58,7 @@ interface ChatMessage {
   response?: ResearchAnswer
   progress?: string
   error?: string
+  expired?: boolean
 }
 
 const navItems: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
@@ -98,6 +99,7 @@ function Workspace({ account, signOut }: { account: Account; signOut: () => void
   const [closed, setClosed] = useState(false)
   const [changing, setChanging] = useState(false)
   const [workspaceError, setWorkspaceError] = useState('')
+  const draft = useRef({ text: '', ids: [] as number[] })
   const [page, setPage] = useState<Page>('overview')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [connection, setConnection] = useState<ConnectionState>('checking')
@@ -128,6 +130,14 @@ function Workspace({ account, signOut }: { account: Account; signOut: () => void
 
   useEffect(() => {
     void loadData()
+    const reconnect = () => void loadData()
+    const disconnect = () => setConnection('disconnected')
+    window.addEventListener('online', reconnect)
+    window.addEventListener('offline', disconnect)
+    return () => {
+      window.removeEventListener('online', reconnect)
+      window.removeEventListener('offline', disconnect)
+    }
   }, [loadData])
 
   async function changeWorkspace(next: boolean) {
@@ -136,6 +146,7 @@ function Workspace({ account, signOut }: { account: Account; signOut: () => void
     setWorkspaceError('')
     try {
       await setWorkspaceClosed(next)
+      draft.current = { text: '', ids: [] }
       setDocuments([])
       setClosed(next)
       setPage('overview')
@@ -193,7 +204,7 @@ function Workspace({ account, signOut }: { account: Account; signOut: () => void
               onRefresh={loadData}
             />
           )}
-          {page === 'research' && <ResearchPage documents={documents} />}
+          {page === 'research' && <ResearchPage documents={documents} draft={draft.current} />}
           {page === 'documents' && (
             <DocumentsPage
               controls={!!account.workspace_controls}
@@ -393,17 +404,53 @@ function OverviewPage({
   )
 }
 
-function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
-  const [scope,setScope] = useState<number[]>([])
+function CopyAnswer({ response }: { response: ResearchAnswer }) {
+  const [label, setLabel] = useState('Copy with sources')
+  async function copy() {
+    const references = response.sources.map(s =>
+      `${s.filename} · #${s.document_id} · v${s.version} · p. ${s.page ?? '—'}`)
+    try {
+      await navigator.clipboard.writeText([response.answer, ...references].join('\n'))
+      setLabel('Copied')
+    } catch {
+      setLabel('Copy blocked. Select the answer manually.')
+    }
+  }
+  return <button className="text-button my-2" aria-live="polite" onClick={copy}>{label}</button>
+}
+
+function ResearchPage({ documents, draft }: {
+  documents: DocumentRecord[]
+  draft: { text: string; ids: number[] }
+}) {
+  const [scope,setScope] = useState<number[]>(draft.ids)
   const [picking,setPicking] = useState(false)
   const [preview,setPreview] = useState<SourceReference>()
   const inFlight = useRef<AbortController | null>(null)
   useEffect(()=>()=>inFlight.current?.abort(),[])
-  const [question, setQuestion] = useState('')
+  const [question, setQuestion] = useState(draft.text)
+  const [online, setOnline] = useState(navigator.onLine)
+  const input = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine)
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => {
+      window.removeEventListener('online', update)
+      window.removeEventListener('offline', update)
+    }
+  }, [])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [selectedMessage, setSelectedMessage] = useState<number | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!loading) {
+      draft.text = question
+      draft.ids = scope
+    }
+  }, [draft, loading, question, scope])
 
   function reset() {
     setMessages([])
@@ -414,7 +461,9 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
 
   async function submit(rawQuestion: string) {
     const cleanQuestion = rawQuestion.trim()
-    if (!cleanQuestion || loading || inFlight.current) return
+    if (!online || !cleanQuestion || loading || inFlight.current) return
+    draft.text = cleanQuestion
+    draft.ids = scope
     const controller = new AbortController()
     inFlight.current = controller
     const id = Date.now()
@@ -426,11 +475,16 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
       const response = await research(cleanQuestion, scope, previous, progress=>{
         setMessages(current=>current.map(m=>m.id===id?{...m,progress}:m))
         endRef.current?.scrollIntoView({block:'nearest'})
-      }, controller.signal)
+      }, AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]))
+      if (controller.signal.aborted) throw new Error('Stopped')
+      draft.text = ''
       setMessages((current) => current.map((message) => message.id === id ? { ...message, response } : message))
       setSelectedMessage(id)
     } catch (error) {
-      setMessages((current) => current.map((message) => message.id === id ? { ...message, error: getErrorMessage(error) } : message))
+      const expired = error instanceof ApiError && [404, 409].includes(error.status || 0)
+      const detail = controller.signal.aborted ? 'Stopped. Your question is ready to edit.' : getErrorMessage(error)
+      setQuestion(cleanQuestion)
+      setMessages(current => current.map(m => m.id === id ? { ...m, error: detail, expired } : m))
     } finally {
       inFlight.current = null
       setLoading(false)
@@ -444,7 +498,11 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
     <div className="research-layout">
       {picking && <ScopePicker docs={documents} ids={scope} close={()=>setPicking(false)}
         apply={ids=>{
-          if(ids.length!==scope.length || ids.some(id=>!scope.includes(id))) { reset(); setScope(ids) }
+          if(ids.length!==scope.length || ids.some(id=>!scope.includes(id))) {
+            reset()
+            setQuestion(question)
+            setScope(ids)
+          }
           setPicking(false)
         }}/>}
       {preview && <PagePreview source={preview} close={()=>setPreview(undefined)}/>}
@@ -453,7 +511,7 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
           <div>
             <span className="context-dot" />
             <button className="scope-trigger" disabled={loading} onClick={()=>setPicking(true)}>
-              {scope.length===1 ? documents.find(d=>d.document_id===scope[0])?.filename :
+              {scope.length===1 ? documents.find(d=>d.document_id===scope[0])?.filename || 'Review selection' :
                 scope.length ? `${scope.length} selected` : `All documents (${documents.length})`} ▾
             </button>
           </div>
@@ -495,13 +553,22 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
                       {!message.response && !message.error && (message.progress ?
                         <p className="draft-answer" role="status">{message.progress}</p> : <ThinkingState />)}
                       {message.error && (
-                        <div className="answer-error"><CircleAlert size={17} /><span>{message.error}</span></div>
+                        <div role="alert" className="answer-error flex-wrap">
+                          <CircleAlert size={17} /><span>{message.error}</span>
+                          {message.expired && <button className="text-button" disabled={loading} onClick={() => {
+                            setMessages([])
+                            setSelectedMessage(null)
+                            setQuestion(question || message.question)
+                            input.current?.focus()
+                          }}>Start fresh with question</button>}
+                        </div>
                       )}
                       {message.response && (
                         <>
                           <MarkdownText text={message.response.answer} sources={message.response.sources} open={setPreview}/>
                           <Citations sources={message.response.sources} open={setPreview}/>
                           <Feedback id={message.response.answer_id}/>
+                          <CopyAnswer response={message.response}/>
                           {message.response.sources.length > 0 ? (
                             <button className="source-summary" onClick={() => setSelectedMessage(message.id)}>
                               <span className="source-stack"><FileText size={14} /></span>
@@ -523,11 +590,11 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
         </div>
 
         <form className="composer" onSubmit={(event) => { event.preventDefault(); void submit(question) }}>
-          <textarea
+          <textarea ref={input}
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 void submit(question)
               }
@@ -539,10 +606,9 @@ function ResearchPage({ documents }: { documents: DocumentRecord[] }) {
             aria-label="Research question"
           />
           <div className="composer-footer">
-            <span><Sparkles size={13} /> Answers include available citations</span>
-            <button type="submit" disabled={!question.trim() || loading} aria-label="Send question">
-              {loading ? <LoaderCircle size={18} className="spin" /> : <Send size={18} />}
-            </button>
+            <span role="status"><Sparkles size={13} />{online ? 'Shift + Enter for a new line' : 'Offline · Reconnect to send'}</span>
+            {loading ? <button type="button" aria-label="Stop answer" onClick={() => inFlight.current?.abort()}>■</button> :
+              <button type="submit" disabled={!online || !question.trim()} aria-label="Send question"><Send size={18} /></button>}
           </div>
         </form>
       </section>
@@ -675,6 +741,9 @@ function DocumentsPage({
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState<UploadProgress | null>(null)
+  const [stage, setStage] = useState('')
+  const [retryJob, setRetryJob] = useState('')
+  const retryPicker = useRef<HTMLInputElement>(null)
   const [uploadResult, setUploadResult] = useState<{ type: 'stored' | 'skipped' | 'error'; message: string } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -683,7 +752,26 @@ function DocumentsPage({
     [documents, search],
   )
 
-  async function handleFile(file?: File, target?: DocumentRecord) {
+  async function checkPending() {
+    if (uploading) return
+    setUploading(true)
+    setRetryJob('')
+    setStage('Checking pending indexing')
+    setUploadResult(null)
+    try {
+      const result = await resumeIndex(setStage)
+      setUploadResult(result ? { type: 'stored', message: result.message || 'Indexing finished.' }
+        : { type: 'skipped', message: 'No pending uploads. Check your refreshed library before uploading again.' })
+    } catch (error) {
+      if (error instanceof MissingUpload) setRetryJob(error.job)
+      setUploadResult({ type: 'error', message: getErrorMessage(error) })
+    } finally {
+      setUploading(false)
+      onRefresh()
+    }
+  }
+
+  async function handleFile(file?: File, target?: DocumentRecord, retry?: string) {
     if (!file || uploading) return
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setUploadResult({ type: 'error', message: 'Choose a PDF file to add to your knowledge base.' })
@@ -691,10 +779,12 @@ function DocumentsPage({
     }
     if (target && !window.confirm(`Use “${file.name}” as version ${target.version + 1} of “${target.filename}” (#${target.document_id})? Previous versions will be kept, but only the new version will be searchable.`)) return
     setUploading(true)
+    setStage('Uploading PDF')
     setProgress({ loaded: 0, total: file.size, percent: 0 })
     setUploadResult(null)
     try {
-      const result: UploadResponse = await uploadDocument(file, setProgress, target)
+      const result: UploadResponse = await uploadDocument(file, setProgress, target, setStage, retry)
+      setRetryJob('')
       const status = String(result.status || '').toLowerCase()
       const skipped = status === 'skipped' || /already|duplicate|exist/i.test(result.message || '')
       setUploadResult({
@@ -703,6 +793,7 @@ function DocumentsPage({
       })
       await onRefresh()
     } catch (uploadError) {
+      if (uploadError instanceof MissingUpload) setRetryJob(uploadError.job)
       setUploadResult({ type: 'error', message: getErrorMessage(uploadError) })
     } finally {
       setUploading(false)
@@ -756,11 +847,12 @@ function DocumentsPage({
         />
         <div className="upload-icon">{uploading ? <LoaderCircle size={25} className="spin" /> : <CloudUpload size={25} />}</div>
         <div>
-          <h3>{uploading ? 'Indexing your document' : 'Drop a PDF to start indexing'}</h3>
-          <p>{uploading ? 'Keep this page open to see when indexing finishes.' : 'Upload a PDF with selectable text or a clear English scan.'}</p>
+          <h3 role="status">{uploading ? stage : 'Drop a PDF to start indexing'}</h3>
+          <p>{uploading ? 'Use Resume indexing if you leave this page.' : 'Upload a PDF with selectable text or a clear English scan.'}</p>
+          {!uploading && <button className="text-button mt-2" onClick={checkPending}>Resume indexing</button>}
         </div>
         {uploading ? (
-          <div className="upload-progress">
+          stage === 'Uploading PDF' && <div className="upload-progress" role="progressbar" aria-label="PDF transfer" aria-valuenow={progress?.percent || 0}>
             <div><span style={{ width: `${progress?.percent || 0}%` }} /></div>
             <strong>{progress?.percent || 0}%</strong>
           </div>
@@ -769,8 +861,16 @@ function DocumentsPage({
         )}
       </section>
 
+      {retryJob && !uploading && <div className="mb-4 flex gap-3">
+        <button className="button secondary small" onClick={() => retryPicker.current?.click()}>Retry with original PDF</button>
+        <input hidden ref={retryPicker} type="file" accept=".pdf,application/pdf" aria-label="Retry original PDF"
+          onChange={event => {
+            void handleFile(event.target.files?.[0], undefined, retryJob)
+            event.target.value = ''
+          }} />
+      </div>}
       {uploadResult && (
-        <div className={`upload-result ${uploadResult.type}`}>
+        <div role={uploadResult.type === 'error' ? 'alert' : 'status'} className={`upload-result ${uploadResult.type}`}>
           {uploadResult.type === 'error' ? <CircleAlert size={18} /> : uploadResult.type === 'skipped' ? <Clock3 size={18} /> : <CircleCheck size={18} />}
           <div><strong>{uploadResult.type.toUpperCase()}</strong><span>{uploadResult.message}</span></div>
           <button onClick={() => setUploadResult(null)} aria-label="Dismiss upload status"><X size={16} /></button>

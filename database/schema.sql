@@ -132,4 +132,21 @@ CREATE TABLE IF NOT EXISTS answer_feedback (
     rated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE INDEX IF NOT EXISTS feedback_time ON answer_feedback(rated_at);
+-- Short-lived, owner-scoped receipts. Never store PDF bytes or absolute paths.
+CREATE TABLE IF NOT EXISTS upload_jobs (
+    job_id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    upload_id TEXT NOT NULL CHECK (upload_id ~ '^[0-9a-f]{32}$'),
+    filename TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    document_id BIGINT,
+    expected_version INTEGER,
+    receipt JSONB NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '1 hour'
+);
+CREATE INDEX IF NOT EXISTS upload_jobs_expiry ON upload_jobs(expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS upload_jobs_owner_active ON upload_jobs(owner_sub)
+    WHERE receipt->>'state' IN ('queued','processing');
+
 COMMIT;

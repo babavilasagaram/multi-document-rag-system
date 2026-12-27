@@ -25,6 +25,10 @@ Thumbs.db
 # Logs
 *.log
 
+# Recovery key material and encrypted exports
+*.fernet
+*.recovery-key
+
 # Local database backups
 backups/
 *.dump

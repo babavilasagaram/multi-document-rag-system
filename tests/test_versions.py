@@ -508,6 +508,60 @@ def test_background_latency(version_db, signed_token, monkeypatch, tmp_path):
         print(f"structured={structured} accepted={accepted:.3f}s observed_complete={perf_counter()-start:.3f}s")
 
 
+def test_resume_after_restart(version_db, signed_token, tmp_path):
+    from app.api.main import app
+    from app.ingestion.pipeline import calculate_file_hash, version_hash
+    from app.database.budget import daily_totals
+
+    owner = uuid4().hex
+    client = TestClient(app, headers=signed_token(owner))
+    other = TestClient(app, headers=signed_token(uuid4().hex))
+    for missing in (True, False):
+        key, upload = uuid4().hex, uuid4().hex
+        path = tmp_path / (upload + ".pdf")
+        data = pdf("Cherries grow near the wall" if missing else "Plums grow near the hedge")
+        path.write_bytes(data)
+        digest = version_hash(calculate_file_hash(path))
+        if missing:
+            path.unlink()
+        version_db.execute("""INSERT INTO upload_jobs
+            (job_id,owner_sub,upload_id,filename,content_hash,receipt)
+            VALUES (%s,%s,%s,'cherries.pdf',%s,'{"state":"processing"}')""",
+                           (key, owner, upload, digest))
+        assert other.post("/documents/jobs/resume").json() == {"job_id": None}
+        assert client.post("/documents/jobs/resume").json() == {"job_id": key}
+        for _ in range(100):
+            receipt = client.get("/documents/jobs/" + key).json()
+            if receipt["state"] in ("complete", "failed"):
+                break
+            sleep(.2)
+        assert receipt["state"] == ("failed" if missing else "complete")
+        assert other.get("/documents/jobs/" + key).status_code == 404
+        if missing:
+            assert client.post("/documents/jobs/resume").json()["job_id"] == key
+            url = "/documents/jobs/" + key + "/retry"
+            files = {"file": ("renamed.pdf", data)}
+            assert other.post(url, files=files).status_code == 404
+            assert client.post(url, files={"file": ("wrong.pdf", pdf("other"))}).status_code == 409
+            accepted = client.post(url, files=files)
+            assert accepted.status_code == 202
+            for _ in range(100):
+                result = client.get("/documents/jobs/" + accepted.json()["job_id"]).json()
+                if result["state"] in ("complete", "failed"):
+                    break
+                sleep(.2)
+            assert result["result"]["filename"] == "cherries.pdf"
+        assert client.post("/documents/jobs/resume").json()["job_id"] is None
+    assert client.get("/documents").json()["total"] == 2
+    before = daily_totals()
+    vote = uuid4()
+    version_db.execute("INSERT INTO answer_feedback VALUES (%s,%s,true,'[]',now())", (vote, owner))
+    assert daily_totals()["helpful"] == before["helpful"] + 1
+    version_db.execute("UPDATE answer_feedback SET helpful=false WHERE answer_id=%s", (vote,))
+    assert daily_totals()["helpful"] == before["helpful"]
+    assert daily_totals()["unhelpful"] == before["unhelpful"] + 1
+
+
 def test_background_upload(version_db, signed_token, monkeypatch):
     from threading import Event
     from app.api.main import app
@@ -549,6 +603,7 @@ def test_background_upload(version_db, signed_token, monkeypatch):
         assert ready.wait(5)
         assert other.get(path).status_code == 404
         assert client.get(path).json() == {"state": "processing"}
+        assert client.post("/documents/jobs/resume").json() == {"job_id": accepted.json()["job_id"]}
         assert client.get("/health/live").status_code == 200
         assert client.get("/documents").json()["total"] == 0
         assert enqueue(data).status_code == 429

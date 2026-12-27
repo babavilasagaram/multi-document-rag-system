@@ -39,6 +39,24 @@ USAGE = [
     ("Provider errors and unconfirmed calls · 10m estimate", "short", PROVIDER, "Attempts"),
     ("Budget read successful · 1 = yes", "short", READ, "Database read"),
 ]
+QUALITY = [
+    ("Helpful share of rated answers today · UTC", "percent",
+     f"100 * rag_daily_helpful{JOB} / ((rag_daily_helpful{JOB} + rag_daily_unhelpful{JOB}) > 0)", "Helpful"),
+    ("Current ratings today · UTC", "short",
+     '{job="rag-api",__name__=~"rag_daily_(helpful|unhelpful)"}', "{{__name__}}"),
+    ("Research outcomes · 1h estimate", "short",
+     f"sum by (result) (increase(rag_research_total{JOB}[1h]))", "{{result}}"),
+    ("Abstention share of final answers · 1h", "percent",
+     '100 * sum(increase(rag_research_total{job="rag-api",result="abstained"}[1h])) / '
+     '(sum(increase(rag_research_total{job="rag-api",result=~"cited|uncited|abstained"}[1h])) > 0)', "Abstained"),
+    ("Page previews · 1h estimate", "short", f"sum(increase(rag_page_views_total{JOB}[1h]))", "Views"),
+    ("Background indexing · 1h estimate", "short",
+     f"sum by (result) (increase(rag_upload_jobs_total{JOB}[1h]))", "{{result}}"),
+    ("Research stream duration · p95", "s",
+     'histogram_quantile(0.95, sum by (le) (rate(rag_stage_seconds_bucket'
+     '{job="rag-api",stage="research_stream"}[15m])))', "95th percentile"),
+    USAGE[1],
+]
 RULES = [
     ("budget", "Daily budget at 80% or higher", BUDGET, "gte", 80, "2m"),
     ("errors", "Five or more estimated server errors in 5m", ERRORS, "gte", 5, "0s"),
@@ -107,7 +125,8 @@ def install(client, email):
     elif folder["title"] != "RAG on Render":
         raise RuntimeError("Folder UID conflict")
     for uid, title, charts in (("rag-health", "RAG · API health", HEALTH),
-                               ("rag-usage", "RAG · Groq usage", USAGE)):
+                               ("rag-usage", "RAG · Groq usage", USAGE),
+                               ("rag-quality", "RAG · Research quality", QUALITY)):
         existing = request("GET", "dashboards/uid/" + uid)
         if not existing:
             request("POST", "dashboards/db", {"dashboard": dashboard(uid, title, charts),

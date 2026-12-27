@@ -11,6 +11,13 @@ import psutil
 from app.config import settings
 
 registry = CollectorRegistry()
+uploads = Counter("rag_upload_jobs", "Background indexing results", ["result"], registry=registry)
+research_results = Counter("rag_research", "Research stream outcomes", ["result"], registry=registry)
+page_views = Counter("rag_page_views", "Successful cited page requests", registry=registry)
+for outcome in ("complete", "failed"):
+    uploads.labels(outcome)
+for outcome in ("cited", "uncited", "abstained", "limited", "error"):
+    research_results.labels(outcome)
 requests = Counter("rag_requests", "HTTP requests", ["route", "status"], registry=registry)
 latency = Histogram("rag_request_seconds", "Request duration", ["route"], registry=registry,
                     buckets=(.01, .05, .1, .25, .5, 1, 2, 5, 10, 30, 60, 120))

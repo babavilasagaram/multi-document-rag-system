@@ -12,6 +12,18 @@ ENV = {"GRAFANA_METRICS_URL": "https://prometheus-prod-1.grafana.net/api/prom/pu
        "GRAFANA_METRICS_USER": "123", "GRAFANA_METRICS_TOKEN": "private-test"}
 
 
+def test_quality_dashboard(monkeypatch):
+    monkeypatch.setattr(monitoring, "daily_totals", lambda: {"helpful": 4, "unhelpful": 2})
+    data = monitoring.payload().decode()
+    for name in ("research_total", "upload_jobs_total", "page_views_total", "daily_helpful", "daily_unhelpful"):
+        assert name + "=" in data
+    panels = grafana.dashboard("test", "Quality", grafana.QUALITY)["panels"]
+    assert len(panels) == 8
+    for panel in panels:
+        expr = panel["targets"][0]["expr"]
+        assert 'job="rag-api"' in expr and "owner" not in expr
+
+
 def test_push_is_private(monkeypatch):
     monkeypatch.setattr(monitoring, "daily_totals", lambda: {"charged_tokens": 12})
     TestClient(main.app).get("/sensitive-document?text=secret")

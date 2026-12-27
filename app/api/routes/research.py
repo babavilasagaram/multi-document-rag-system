@@ -24,7 +24,7 @@ from app.database.connection import get_connection
 from app.generation import generator
 from app.ingestion.pipeline import EXTRACTION_VERSION
 from app.config import DEFAULT_CHUNKING
-from app.observability import event, timed, provider
+from app.observability import event, timed, provider, research_results, page_views
 from app.retrieval.quality import retrieve_documents
 
 router = APIRouter(tags=["Research"])
@@ -119,6 +119,7 @@ def preview(document_id: int, version: int, page: int, owner: Owner):
     signature = ":" + EXTRACTION_VERSION
     if (settings.chunk_size, settings.chunk_overlap) != DEFAULT_CHUNKING:
         signature += f":{settings.chunk_size}:{settings.chunk_overlap}"
+    page_views.inc()
     return dict(passages=[r[0] for r in rows], digest=rows[0][1], signature=signature)
 
 
@@ -192,12 +193,21 @@ def research(request: ResearchRequest, owner: Owner):
             result = build_response(question, answer, cited)
             key = remember(owner, scope, history, result)
             event("query_result", chunks=len(hits), citations=len(cited))
+            outcome = "abstained" if result.answer == generator.ABSTENTION_MESSAGE else (
+                "cited" if result.sources else "uncited")
+            research_results.labels(outcome).inc()
             yield frame("final", answer_id=key, **result.model_dump())
         except (budget.BudgetExceeded, groq.RateLimitError):
+            research_results.labels("limited").inc()
             yield frame("error", text="Generation limit reached. Try again later.")
         except Exception as exc:
+            research_results.labels("error").inc()
             event("research_failed", logging.ERROR, error_type=type(exc).__name__)
             yield frame("error", text="Research interrupted. Please try again.")
 
-    return StreamingResponse(events(), media_type="application/x-ndjson",
+    def measured():
+        with timed("research_stream"):
+            yield from events()
+
+    return StreamingResponse(measured(), media_type="application/x-ndjson",
                              headers={"X-Accel-Buffering": "no"})

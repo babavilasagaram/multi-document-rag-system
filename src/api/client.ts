@@ -55,7 +55,7 @@ async function fetchResponse(path: string, init?: RequestInit) {
     response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, redirect: 'error' })
     if (response.status === 401 && active && active === session) active.end()
   } catch {
-    throw new ApiError('The RAG backend is unavailable. Check that the API is running and try again.')
+    throw new ApiError(navigator.onLine ? 'Service unavailable. Check your connection and try again.' : 'You are offline. Reconnect to continue.')
   }
 
   if (!response.ok) {
@@ -109,6 +109,9 @@ export async function research(question: string, ids: number[], previous: string
             && typeof item.answer_id === 'string') return item
       }
     }
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError('Answer interrupted. No final answer was saved.')
   } finally {
     await reader.cancel().catch(() => {})
   }
@@ -152,7 +155,24 @@ export function getVersions(id: number) {
   return request<DocumentRecord[]>(`/documents/${id}/versions`)
 }
 
-async function waitForIndex(job: string, active: typeof session): Promise<UploadResponse> {
+export class MissingUpload extends ApiError {
+  constructor(public job: string, message: string) {
+    super(message, 409)
+  }
+}
+
+type Stage = (text: string) => void
+
+export async function resumeIndex(stage: Stage) {
+  const active = session
+  const result = await request<{job_id: string | null}>('/documents/jobs/resume', {
+    method: 'POST', signal: AbortSignal.timeout(30_000),
+  })
+  return result.job_id ? waitForIndex(result.job_id, active, stage) : null
+}
+
+async function waitForIndex(job: string, active: typeof session, stage?: Stage): Promise<UploadResponse> {
+  stage?.('Waiting for indexing')
   if (!/^[a-f0-9]{32}$/.test(job)) throw new ApiError('Invalid indexing job.')
   const deadline = Date.now() + 10 * 60_000
   let delay = 1000
@@ -160,10 +180,12 @@ async function waitForIndex(job: string, active: typeof session): Promise<Upload
     await new Promise(resolve => setTimeout(resolve, delay))
     if (active !== session) throw new ApiError('Session changed. Refresh your library after signing in.')
     const status = await request<{
-      state: string; result?: UploadResponse; code?: number; detail?: string
+      state: string; result?: UploadResponse; code?: number; detail?: string; reupload?: boolean
     }>(`/documents/jobs/${job}`, { cache: 'no-store', signal: AbortSignal.timeout(30_000) })
     if (status.state === 'complete' && status.result) return status.result
+    if (status.reupload) throw new MissingUpload(job, status.detail || 'Choose the same PDF to retry.')
     if (status.state === 'failed') throw new ApiError(status.detail || 'Indexing failed.', status.code)
+    if (status.state === 'processing') stage?.('Indexing your document')
     delay = Math.min(5000, delay + 1000)
   }
   throw new ApiError('Indexing may still be running. Refresh your library before retrying.')
@@ -173,13 +195,15 @@ export function uploadDocument(
   file: File,
   onProgress?: (progress: UploadProgress) => void,
   target?: DocumentRecord,
+  stage?: Stage,
+  retryJob?: string,
 ): Promise<UploadResponse> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     const formData = new FormData()
     formData.append('file', file)
 
-    const path = target
+    const path = retryJob ? `/documents/jobs/${retryJob}/retry` : target
       ? `/documents/${target.document_id}/versions?expected_version=${target.version}`
       : '/documents/upload'
     xhr.open('POST', `${API_BASE_URL}${path}`)
@@ -199,7 +223,7 @@ export function uploadDocument(
       if (xhr.status === 401 && active && active === session) active.end()
       const payload = xhr.response
       if (xhr.status === 202) {
-        resolve(waitForIndex(payload?.job_id, active))
+        resolve(waitForIndex(payload?.job_id, active, stage))
         return
       }
       if (xhr.status >= 200 && xhr.status < 300) {
@@ -211,6 +235,8 @@ export function uploadDocument(
     xhr.addEventListener('error', () => {
       reject(new ApiError('The upload could not reach the backend. Check the API connection and CORS settings.'))
     })
+    xhr.timeout = 180_000
+    xhr.addEventListener('timeout', () => reject(new ApiError('Upload timed out. Check pending indexing before uploading again.')))
     xhr.send(formData)
   })
 }

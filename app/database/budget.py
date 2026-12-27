@@ -72,5 +72,10 @@ def daily_totals():
                FROM generation_usage WHERE usage_day = (now() AT TIME ZONE 'UTC')::date
                AND account = ''"""
         ).fetchone()
-    return dict(zip(("charged_tokens", "input_tokens", "output_tokens", "attempts", "reported"),
-                    row or (0, 0, 0, 0, 0)))
+        votes = db.execute("""
+            SELECT count(*) FILTER (WHERE helpful), count(*) FILTER (WHERE NOT helpful)
+            FROM answer_feedback WHERE rated_at >=
+              (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+        """).fetchone()
+    return dict(zip(("charged_tokens", "input_tokens", "output_tokens", "attempts", "reported",
+                     "helpful", "unhelpful"), (row or (0, 0, 0, 0, 0)) + votes))

@@ -51,6 +51,35 @@ def upload_document(owner: Owner, file: UploadFile = File(...), prefer: str = He
     return process_upload(owner, file, background=prefer == "respond-async")
 
 
+@router.post("/jobs/resume")
+def resume_job(owner: Owner):
+    def factory(upload_id, filename, document_id, expected_version, digest):
+        path = UPLOAD_DIR / f"{upload_id}.pdf"
+
+        def recover():
+            if (path.is_symlink() or not path.is_file()
+                    or version_hash(calculate_file_hash(path)) != digest):
+                raise ingestion_jobs.MissingUpload()
+            return _index(path, filename, document_id, expected_version, owner)
+
+        return recover
+
+    return ingestion_jobs.resume(owner, factory)
+
+
+@router.post("/jobs/{job_id}/retry")
+def retry_job(job_id: str, owner: Owner, file: UploadFile = File(...)):
+    with get_connection() as db:
+        row = db.execute("""SELECT filename,document_id,expected_version,content_hash
+                            FROM upload_jobs WHERE job_id=%s AND owner_sub=%s AND expires_at>now()
+                            AND receipt->>'reupload'='true'""", (job_id, owner)).fetchone()
+    if not row:
+        raise HTTPException(404, "Upload expired or unavailable.")
+    filename, document_id, expected_version, digest = row
+    return process_upload(owner, file, document_id, expected_version, background=True,
+                          original=(filename, digest))
+
+
 @router.get("/jobs/{job_id}")
 def job_status(job_id: str, owner: Owner):
     return ingestion_jobs.status(owner, job_id)
@@ -62,7 +91,7 @@ def upload_version(owner: Owner, document_id: int, file: UploadFile = File(...),
     return process_upload(owner, file, document_id, expected_version, background=prefer == "respond-async")
 
 
-def process_upload(owner, file, document_id=None, expected_version=None, *, background=False):
+def process_upload(owner, file, document_id=None, expected_version=None, *, background=False, original=None):
     filename = PureWindowsPath(file.filename or "").name.strip()
 
     if Path(filename).suffix.lower() != ".pdf" or any(ord(ch) < 32 for ch in filename):
@@ -112,6 +141,10 @@ def process_upload(owner, file, document_id=None, expected_version=None, *, back
 
         # Calculate the same versioned hash used by ingestion.
         content_hash = version_hash(calculate_file_hash(file_path))
+        if original:
+            filename, digest = original
+            if content_hash != digest:
+                raise HTTPException(409, "PDF does not match the interrupted upload. Choose the original file.")
 
         with get_connection() as conn, conn.cursor() as cursor:
             if document_id is None:
@@ -129,7 +162,8 @@ def process_upload(owner, file, document_id=None, expected_version=None, *, back
 
         task = partial(_index, file_path, filename, document_id, expected_version, owner)
         if background:
-            response = ingestion_jobs.submit(owner, task)
+            metadata = (file_path.stem, filename, document_id, expected_version, content_hash)
+            response = ingestion_jobs.submit(owner, task, metadata)
             handed_off = True
             return response
         return task()
