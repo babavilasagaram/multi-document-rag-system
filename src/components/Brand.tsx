@@ -1,16 +1,10 @@
-import { Boxes } from 'lucide-react'
-
-export function Brand({ compact = false }: { compact?: boolean }) {
+export function Brand() {
   return (
-    <div className="brand" aria-label="RAG Workspace">
-      <span className="brand-mark" aria-hidden="true">
-        <Boxes size={18} strokeWidth={2.2} />
-      </span>
-      {!compact && (
-        <span className="brand-name">
-          RAG <strong>WORKSPACE</strong>
-        </span>
-      )}
-    </div>
-  )
+    <span className="brand">
+      <svg viewBox="0 0 40 30" aria-hidden="true" width="38" height="30">
+        <path fill="currentColor" d="M11 2h25L25 22H0zm17 21 7-13h4l-10 18H7l2-4h18z" />
+      </svg>
+      index
+    </span>
+  );
 }
