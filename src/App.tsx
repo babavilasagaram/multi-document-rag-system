@@ -268,7 +268,7 @@ function Sidebar({
         <div className="sidebar-footer">
           <div className="sidebar-help-icon"><HelpCircle size={18} /></div>
           <div>
-            <strong>Local intelligence</strong>
+              <strong>AI research</strong>
             <span>Grounded in your documents</span>
           </div>
         </div>
@@ -827,6 +827,12 @@ function DocumentsPage({
             onClick={() => void updateTrash(record)}>Restore</button>
         </div>)}
       </section>}
+      <aside aria-label="Upload privacy" className="mb-4 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm leading-6 text-slate-600">
+        <strong className="text-slate-900">Use non-sensitive PDFs for this demo.</strong>{' '}
+        After indexing, we remove the temporary PDF and keep extracted text, embeddings and version history.
+        When you ask a question, we send it, relevant passages and recent chat context to Groq.
+        Trash hides documents from search and lets you restore them. It does not erase stored data.
+      </aside>
       <section
         className={`upload-zone ${dragging ? 'is-dragging' : ''} ${uploading ? 'is-uploading' : ''}`}
         onDragEnter={(event) => { event.preventDefault(); setDragging(true) }}

@@ -1,0 +1,3 @@
+# Keep small README screenshots readable in a normal clone without Git LFS.
+research.png -filter -diff -merge -text
+library.png -filter -diff -merge -text

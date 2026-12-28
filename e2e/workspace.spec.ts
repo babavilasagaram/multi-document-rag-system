@@ -40,12 +40,15 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
       expect(body.document_ids).toEqual([7])
       expect(body.previous).toBe(questions ? 'first' : undefined)
       const answer_id = ++questions === 1 ? 'first' : 'second'
-      const frames = [{type:'status',text:'Searching…'}, {type:'draft',text:'Fruit'},
-        {type:'final',answer_id,answer:'Fruit [Source: Orchard.pdf, Page: 1]',sources:[{...doc,page:1}]}]
+      const answer = questions === 1
+        ? 'The orchard grows apples. The harvest runs from September through October.'
+        : 'The apples are picked by hand.'
+      const frames = [{type:'status',text:'Searching…'}, {type:'draft',text:'The'},
+        {type:'final',answer_id,answer:answer+' [Source: Orchard.pdf, Page: 1]',sources:[{...doc,page:1}]}]
       return route.fulfill({contentType:'application/x-ndjson',body:frames.map(x=>JSON.stringify(x)).join('\n')+'\n'})
     }
     if(path === '/documents/7/versions/2/pages/1') {
-      return reply({passages:['Apples grow on trees.'],digest:hash(hash('%PDF-test')+':v2'),signature:':v2'})
+      return reply({passages:['Apples grow on trees.', 'We pick them by hand from September through October.'],digest:hash(hash('%PDF-test')+':v2'),signature:':v2'})
     }
     if(path === '/query/first/feedback') {
       votes.push(req.postDataJSON().helpful)
@@ -79,8 +82,12 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
   await button('All documents (1) ▾').click()
   await page.getByRole('checkbox').check()
   await button('Use selected (1)').click()
-  await page.getByLabel('Research question').fill('What grows?')
+  await page.getByLabel('Research question').fill('What fruit does the orchard grow and when is it harvested?')
   await button('Send question').click()
+  if (process.env.RAG_DOC_SCREENSHOTS) {
+    await expect(button('Helpful answer')).toBeVisible()
+    await page.screenshot({ path: 'docs/research.png', animations: 'disabled' })
+  }
   await button('Helpful answer').click()
   await expect(button('Helpful answer')).toHaveAttribute('aria-pressed','true')
   await button('Unhelpful answer').click()
@@ -95,7 +102,7 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
   await picker.setInputFiles({name:'correct.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-test')})
   await expect(page.getByTitle('Verified PDF preview')).toHaveAttribute('src',/blob:.*#page=1/)
   await button('Close dialog').click()
-  await page.getByLabel('Research question').fill('What about them?')
+  await page.getByLabel('Research question').fill('How are they picked?')
   await button('Send question').click()
   await expect(button('Helpful answer')).toHaveCount(2)
   await page.setViewportSize({width:390,height:844})
@@ -146,6 +153,14 @@ test('sign in, cancel, move, restore, close and reopen a private library', async
   await button('AI Research').click()
   await expect(composer).toHaveValue('Recover me')
   await button('Documents').click()
+  const privacy = page.getByRole('complementary', { name: 'Upload privacy' })
+  await expect(privacy).toBeVisible()
+  await expect(privacy).toContainText('keep extracted text')
+  await expect(privacy).toContainText('Groq')
+  await expect(privacy).toContainText('does not erase stored data')
+  if (process.env.RAG_DOC_SCREENSHOTS) {
+    await page.screenshot({ path: 'docs/library.png', animations: 'disabled', fullPage: true })
+  }
   await button('Resume indexing').click()
   await expect(page.getByText(/No pending uploads/)).toBeVisible()
   await page.locator('input[type=file]').first().setInputFiles({

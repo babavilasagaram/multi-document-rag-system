@@ -70,7 +70,7 @@ These are random vectors, without the clustering of natural language, and only 2
 
 Use the CI environment with an isolated loopback PostgreSQL database named rag_versions_test, pgvector, the Phase 7 schema, pinned local embedding and OCR files, synthetic credentials and dummy Groq configuration. Disable Grafana push and dotenv loading. All load tests insert fixture rows, so discard the test database afterwards. Never set a live DSN.
 
-- For the Phase 7 baseline run tests/test_versions.py::test_sustained_load from b467d7e with RAG_SOAK_SECONDS=30. Run the same test at the new revision.
+- For the Phase 7 baseline run tests/test_versions.py::test_sustained_load from cfbd0b1 with RAG_SOAK_SECONDS=30. Run the same test at the new revision.
 - Set RAG_CAPACITY=1 and RAG_SOAK_SECONDS=30 for test_pool_sweep, test_burst and test_copy_and_pages. Use pytest -s for timings. The sweep varies only the pool and cache. The last workload intentionally repeats identical questions per user. Its hit rate is optimistic.
 - Set RAG_WORKSPACE_SECONDS to 1–3600 to run test_workspace_soak. Eight users exercise scoped streams, follow-ups, citations, page previews, ratings, trash and restore. The provider is mocked. Rate limits are raised only in the test process.
 - Run python -m experiments.vector_scale in a separate window of time. It uses temporary tables with deterministic random 384-dimensional vectors, 20 queries per size, half filtered by tenant and half by tenant plus document. Exact top-six IDs are the reference. The experiment reports the first query plan, latency, recall, short results, build duration and index size. It measures filtered nearest-neighbor behavior and does not measure end-to-end answer quality.

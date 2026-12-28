@@ -10,6 +10,8 @@ See [Phase 5 answer safety](ANSWERS.md) for the expanded benchmark, paired Groq 
 
 The Phase 2 reference uses a single query, six candidates and a minimum best cosine similarity of 0.40. Run from the repository root with Python 3.11, the ONNX and test requirements, and a local disposable pgvector database named rag_versions_test. Set VERSION_TEST_DSN explicitly using user, password, host 127.0.0.1, port and dbname. The database must have the vector extension installed. The model cache needs the pinned MiniLM revision.
 
+The [legacy manual scores](legacy-metrics.json) preserve totals from two earlier prompt reviews. Raw passages, source-specific questions and individual model responses stay local. Use fictional fixtures for public examples.
+
 ## Phase 3 retrieval
 
 Run `python -m evaluation.benchmark --output .cache/phase3-01 --strategies --gate` to compare each feature alone, all four together and the configured API settings. The frozen Phase 2 reference is always measured. The strategies.json report includes per-case ranks, guard decisions and timings. CI checks each variant against the original baseline and rejects lost complete evidence with reranking, any blocked positive, or more than 16 admitted negatives with the guard. The optional Phase 2 live command still evaluates the reference only.

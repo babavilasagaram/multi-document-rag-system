@@ -1,0 +1,49 @@
+{
+  "full_prompt_quality_review": {
+    "total_questions": 16,
+    "answerable_questions": 12,
+    "unanswerable_questions": 4,
+    "original_correct_abstentions": 4,
+    "coverage_correct_abstentions": 4,
+    "maximum_answerable_score_per_prompt": 96,
+    "original_manual_quality_score": 92,
+    "original_manual_quality_maximum": 96,
+    "original_manual_quality_percentage": 95.83,
+    "coverage_manual_quality_score": 91,
+    "coverage_manual_quality_maximum": 96,
+    "coverage_manual_quality_percentage": 94.79,
+    "original_correct_abstention_rate": "4/4 (100%)",
+    "coverage_correct_abstention_rate": "4/4 (100%)"
+  },
+  "completeness_rule_quality_review": {
+    "total_questions": 16,
+    "answerable_questions": 12,
+    "unanswerable_questions": 4,
+    "candidate_manual_quality_score": 90,
+    "candidate_manual_quality_maximum": 96,
+    "candidate_manual_quality_percentage": 93.75,
+    "dimension_scores": {
+      "factual_correctness": {
+        "score": 24,
+        "maximum": 24,
+        "percentage": 100
+      },
+      "semantic_faithfulness": {
+        "score": 22,
+        "maximum": 24,
+        "percentage": 91.67
+      },
+      "completeness": {
+        "score": 21,
+        "maximum": 24,
+        "percentage": 87.5
+      },
+      "citation_accuracy": {
+        "score": 23,
+        "maximum": 24,
+        "percentage": 95.83
+      }
+    },
+    "candidate_correct_abstentions": "4/4"
+  }
+}

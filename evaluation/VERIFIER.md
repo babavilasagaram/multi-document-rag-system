@@ -4,7 +4,7 @@ Phase 5.2 updates the existing verified and compact paths. There is no additiona
 
 ## Completed comparison
 
-Each mode saw the same retrieved chunks for 40 synthetic questions using openai/gpt-oss-120b. There were 32 answerable and eight unsupported questions. Three unsupported questions were blocked before generation. The completed benchmark includes the continuation of the [partial run](COMPACT.md). The original replay used commit bbb8770's verification logic. The new replay uses exactly the same saved model responses, including the original refusals, without further provider calls.
+Each mode saw the same retrieved chunks for 40 synthetic questions using openai/gpt-oss-120b. There were 32 answerable and eight unsupported questions. Three unsupported questions were blocked before generation. The completed benchmark includes the continuation of the [partial run](COMPACT.md). The original replay used commit deb93ac's verification logic. The new replay uses exactly the same saved model responses, including the original refusals, without further provider calls.
 
 | Mode | Original exact pages | Updated exact pages | False refusals before → after | Correct refusals after | Original tokens | Original median generation |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
